@@ -1,0 +1,9 @@
+.env
+*.db*
+__pycache__/
+*.log
+*.lock
+exports/
+*.pid
+
+labels.json
