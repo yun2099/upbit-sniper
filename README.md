@@ -86,7 +86,8 @@ python3 -m monitor --export
 ## 설정과 데이터
 
 - **공개망 기본 모드**에서는 공개 RPC와 SQD, 업비트 공개 데이터, Binance Alpha, DexScreener를 사용합니다. 제공자별 속도 제한과 과거 데이터 지원 범위가 다릅니다. 체인 상태와 미처리 블록을 함께 확인하세요.
-- **선택 연결**은 `monitor/.env`에 한 줄씩 `이름=값` 형식으로 입력합니다. [Alchemy 키 설정](monitor/.env.example#L6)은 지원 체인 RPC와 보유 잔액·전송 이력 조회용입니다. Telegram에는 `TELEGRAM_BOT_TOKEN`과 `TELEGRAM_CHAT_ID`가 함께 필요하고 Discord에는 `DISCORD_WEBHOOK_URL`을 사용합니다. 알림을 설정하면 경보 내용이 해당 외부 채널로 전달됩니다.
+- **Alchemy 무료 티어**에서는 [기본 설정](monitor/.env.example#L6)을 권장합니다. `ALCHEMY_PRIMARY=0`이면 공개 RPC부터 조회합니다. 같은 프로세스의 체인과 워커가 초당 추정 200 CU(`ALCHEMY_CUPS=200`)를 공유하며 배치당 최대 5건씩 보냅니다. 보유 목록용 Token API는 `ALCHEMY_INVENTORY=1`로 켤 수 있습니다.
+- **선택 연결**은 `monitor/.env`에 한 줄씩 `이름=값` 형식으로 입력합니다. Telegram에는 `TELEGRAM_BOT_TOKEN`과 `TELEGRAM_CHAT_ID`가 함께 필요하고 Discord에는 `DISCORD_WEBHOOK_URL`을 사용합니다. 알림을 설정하면 경보 내용이 해당 외부 채널로 전달됩니다.
 - **수동 검사 한도**는 `REVERSE_RPS` 0.8, `REVERSE_MAX_TOKENS` 100, `REVERSE_MAX_CU` 100,000, `MIN_REVERSE_USD` 30,000이 기본값입니다. CU는 추정치입니다. 재개 시 이번 프로세스의 사용 한도와 조사 누적 사용량을 구별하세요.
 - **시드**는 루트의 두 CSV, `AGENTS.md`, `data/eth_pool.json`을 사용합니다. 원래 경로와 파일명을 유지하세요. 2026년 12월 30일 기준 가스 수신 주소 3,020곳과 이벤트 시드 2곳을 불러오며, Ethereum 메인 분배 지갑을 제외한 핫월렛 39곳을 감시합니다.
 - **로컬 전용 파일**에는 `monitor/.env`, `monitor/labels.json`, `monitor/state.db`, 실행 로그와 내보내기 결과가 포함됩니다. 키·개인 설정·DB를 저장소에 올리지 마세요. 과거 보고서가 참조하는 대용량 조사 원장과 일부 첨부 파일은 공개본에서 제외했습니다.

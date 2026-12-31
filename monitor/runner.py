@@ -11,12 +11,16 @@ from .config import CORE, now, kst, setting
 from .engine import Engine
 from .guards import index_controls,review_baselines
 from .inventory import alpha_step, holdings_step
-from .providers import HTTP, RPC
+from .providers import HTTP, RPC, alchemy_inventory
 from .scanner import evm_range, other_range
 
 NATIVE=('solana','tron','xrp')
 INDEX=('eth','avax','linea','op','arb','base','pol','world')
 NET={**{c:s['net'] for c,s in EVM.items()},**OTHER}
+
+
+def _bsc_index():
+    return bool(os.getenv('BSCSCAN_API_KEY') or os.getenv('ETHERSCAN_API_KEY') or alchemy_inventory('bsc'))
 
 
 def register(conn,m):
@@ -112,12 +116,12 @@ def scan_chain(path,c,m,initial,batch,aux=True,from_latest=False):
         details=(f'{start}~{end} · ' if end>=start else '새 블록 없음 · ')+f'확정 대기 {confirm} · 잔여 {tip-end}'
         if eng.c in EVM and any('cross_hot' in roles for roles in eng.w.values()):
             details+=' · 타 체인 동일 주소 대조'
-        if aux and (c in INDEX+('bsc',) or (rpc and os.getenv('ETHERSCAN_API_KEY'))):
+        if aux and (c in INDEX+('bsc',) or (rpc and (os.getenv('ETHERSCAN_API_KEY') or alchemy_inventory(c)))):
             try:
                 review_baselines(rpc,eng,tip)
                 if c=='bsc':
                     alpha_step(rpc,eng,tip)
-                    if os.getenv('BSCSCAN_API_KEY') or os.getenv('ETHERSCAN_API_KEY'):
+                    if _bsc_index():
                         holdings_step(rpc,eng,tip)
                 else:
                     holdings_step(rpc,eng,tip)
@@ -146,7 +150,7 @@ def inventory_worker(path,c,m):
         h=r['cursor']
         if c=='bsc':
             alpha_step(rpc,eng,h)
-            if (os.getenv('BSCSCAN_API_KEY') or os.getenv('ETHERSCAN_API_KEY')) and not db.get(conn,'bsc_index',ttl=30):
+            if _bsc_index() and not db.get(conn,'bsc_index',ttl=30):
                 holdings_step(rpc,eng,h)
                 with conn:
                     db.put(conn,'bsc_index',True)
@@ -213,7 +217,7 @@ def daemon(path,conn,chains,initial,batch,from_latest=False):
     # Remember reference readiness at submission, even if a refresh finishes
     # before the job. Consume the option once per chain on its first usable head.
     pending_latest=dict.fromkeys(chains,False) if from_latest else {}
-    aux={c:0 for c in chains if c in INDEX+('bsc',)}
+    aux={c:0 for c in chains if c in INDEX+('bsc',) or alchemy_inventory(c)}
     running={}
     update=time.monotonic()+60
     def refresh_thread():

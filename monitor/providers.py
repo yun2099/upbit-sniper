@@ -1,4 +1,6 @@
-"""Synchronous, reusable HTTPS transports. Shared host budgets across chains/threads."""
+"""Synchronous HTTPS transports with shared host and Alchemy account budgets."""
+from collections import deque
+from email.utils import parsedate_to_datetime
 import gzip
 import http.client
 import json
@@ -15,6 +17,51 @@ SITES = {'eth':'eth.blockscout.com','base':'base.blockscout.com','op':'optimism.
          'world':'worldchain-mainnet.explorer.alchemy.com','linea':'explorer.linea.build'}
 UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
+
+ALCHEMY_DOMAIN = 'g.alchemy.com'
+ALCHEMY_PREFIX = '/v2/'
+ALCHEMY_ROUTE = '.' + ALCHEMY_DOMAIN + ALCHEMY_PREFIX
+ALCHEMY = {'eth':'eth','arb':'arb','op':'opt','base':'base','pol':'polygon','bsc':'bnb',
+           'avax':'avax','linea':'linea','world':'worldchain','zksync':'zksync'}
+ALCHEMY_BUCKET = '__alchemy__'
+ALCHEMY_CU = {'alchemy_getAssetTransfers':120, 'eth_getLogs':75,
+              'alchemy_getTokenBalances':26, 'eth_call':26}
+
+
+def _alchemy(host):
+    return host == ALCHEMY_DOMAIN or host.endswith('.'+ALCHEMY_DOMAIN)
+
+
+def _cups():
+    return setting('ALCHEMY_CUPS',200,30,5000)
+
+
+def _cost(body):
+    if isinstance(body,list):
+        return sum(_cost(call) for call in body) or 20
+    return ALCHEMY_CU.get(body.get('method'),20) if isinstance(body,dict) else 20
+
+
+def _limited(error):
+    if not error:
+        return False
+    if isinstance(error,dict) and str(error.get('code'))=='429':
+        return True
+    message=str(error).lower()
+    return 'throughput' in message or 'compute units' in message
+
+
+def _retry_after(value,default):
+    value=str(value or '').strip()
+    try:
+        seconds=int(value) if value.isdigit() else parsedate_to_datetime(value).timestamp()-time.time()
+    except (TypeError,ValueError,OverflowError,OSError):
+        seconds=default
+    return min(600,max(1,seconds))
+
+
+class _ResponseError(RuntimeError):
+    """A local message safe to retain in logs. Never include a URL or response text."""
 
 
 def redirect(source, location):
@@ -34,19 +81,33 @@ def redirect(source, location):
 
 
 class Bucket:
-    def __init__(self, rate, capacity=1):
+    def __init__(self, rate, capacity=1, *, rolling=False):
         self.rate, self.capacity = rate, capacity
         self.tokens = capacity
         self.t = time.monotonic()
         self.lock = threading.Lock()
+        self.window = deque() if rolling else None
+        self.reserved = 0
 
-    def take(self):
+    def take(self, cost=1):
+        """Reserve once, including for a single call larger than capacity. Sleep unlocked."""
         with self.lock:
             t = time.monotonic()
             self.tokens = min(self.capacity, self.tokens + (t-self.t)*self.rate)
             self.t = t
-            self.tokens -= 1
+            self.tokens -= cost
             delay = max(0, -self.tokens/self.rate)
+            if self.window is not None:
+                # Token refill alone could allow nearly two full bursts in one second.
+                # Keep reservations in launch order, including those of sleeping workers.
+                at=max(t+delay,self.window[-1][0] if self.window else t)
+                while self.window and (self.window[0][0]+1<=at or self.reserved+cost>self.capacity):
+                    previous,cu=self.window.popleft()
+                    self.reserved-=cu
+                    at=max(at,previous+1)
+                self.window.append((at,cost))
+                self.reserved+=cost
+                delay=at-t
         if delay:
             time.sleep(delay)
         return delay
@@ -64,22 +125,43 @@ class HTTP:
         self.lock = threading.Lock()
         self.status_counts = {}
 
+    def _pause(self,key,response,default):
+        until=time.monotonic()+_retry_after(response.getheader('Retry-After',''),default)
+        with self.guard:
+            self.cooldown[key]=max(until,self.cooldown.get(key,0))
+
+    def _check_pause(self,host,key):
+        with self.guard:
+            if max(self.cooldown.get(host,0),self.cooldown.get(key,0))>time.monotonic():
+                raise RuntimeError(f'{host} cooldown')
+
     def request(self, url, body=None, *, tries=2, timeout=8, _seen=(), ndjson=False):
         p = urlsplit(url)
-        if p.scheme != 'https' or not p.hostname or p.username:
+        if p.scheme != 'https' or not p.hostname or p.username is not None:
             raise ValueError('HTTPS URL 필요')
         host = p.netloc
+        alchemy = _alchemy(p.hostname)
+        key = ALCHEMY_BUCKET if alchemy else host
+        cost = _cost(body) if alchemy else 1
         with self.guard:
-            rate = 0.8 if 'routescan' in host or 'blockscout' in host or 'trongrid' in host or '.explorer.alchemy.com' in host or host in SITES.values() or host=='explorer.optimism.io' else setting('HOST_RPS',4,1,50)
-            bucket = self.buckets.setdefault(host, Bucket(rate))
+            if key not in self.buckets:
+                if alchemy:
+                    rate=_cups()
+                    self.buckets[key]=Bucket(rate,capacity=rate,rolling=True)
+                else:
+                    slow=any(s in host for s in ('routescan','blockscout','trongrid','.explorer.alchemy.com'))
+                    slow=slow or host in SITES.values() or host=='explorer.optimism.io'
+                    self.buckets[key]=Bucket(0.8 if slow else setting('HOST_RPS',4,1,50))
+            bucket = self.buckets[key]
         conns = getattr(self.local,'pool',None)
         if conns is None:
             conns = self.local.pool = {}
         reason = 'unavailable'
         for attempt in range(tries):
-            if self.cooldown.get(host,0) > time.monotonic():
-                raise RuntimeError(f'{p.hostname} cooldown')
-            waited = bucket.take()
+            self._check_pause(host,key)
+            waited = bucket.take(cost)
+            # A different chain may have received a 429 while this worker slept.
+            self._check_pause(host,key)
             with self.lock:
                 self.requests += 1
                 self.waits += int(waited>0)
@@ -106,17 +188,19 @@ class HTTP:
                     hard=True
                     nxt=redirect(url,r.getheader('Location',''))
                     if nxt in (*_seen,url) or len(_seen)>=4:
-                        raise RuntimeError('redirect loop')
+                        raise _ResponseError('redirect loop')
                     r.read()
                     break
                 if not 200 <= r.status < 300:
                     hard = r.status in (400,401,403,404,405,410,413)
-                    if r.status in (403,429):
-                        secs = r.getheader('Retry-After','')
-                        wait = min(int(secs), 600) if secs.isdigit() else (600 if r.status==403 else 15)
-                        self.cooldown[host] = time.monotonic()+max(wait,1)
+                    if alchemy and (r.status==429 or _limited(r.read(8192))):
+                        self._pause(key,r,30)
+                        hard=True
+                    elif r.status in (403,429):
+                        self._pause(host,r,600 if r.status==403 else 15)
+                        hard=True
                     detail=' · challenge' if r.status==403 and r.getheader('cf-mitigated')=='challenge' else ''
-                    raise RuntimeError('HTTP '+str(r.status)+detail)
+                    raise _ResponseError('HTTP '+str(r.status)+detail)
                 raw = r.read()
                 if not raw:
                     return {}
@@ -127,17 +211,26 @@ class HTTP:
                 except (ValueError, UnicodeDecodeError):
                     if raw.strip().isdigit():
                         return int(raw.strip())
-                    raise RuntimeError('invalid JSON')
+                    if alchemy and _limited(raw):
+                        self._pause(key,r,30)
+                        hard=True
+                        raise _ResponseError('RPC throughput limit')
+                    raise _ResponseError('invalid JSON')
+                if alchemy and any(isinstance(row,dict) and row.get('result') is None and _limited(row.get('error',row))
+                                   for row in (obj if isinstance(obj,list) else [obj])):
+                    self._pause(key,r,30)
+                    hard=True
+                    raise _ResponseError('RPC throughput limit')
                 if isinstance(obj,dict) and obj.get('error'):
                     err = obj['error']
                     code = err.get('code') if isinstance(err,dict) else None
                     hard = code in (3,-32601,-32602,-32701) or 'revert' in str(err).lower()
-                    raise RuntimeError('RPC '+(str(code) if isinstance(code,int) else 'error')
-                                       + (' revert' if 'revert' in str(err).lower() else ''))
+                    raise _ResponseError('RPC '+(str(code) if isinstance(code,int) else 'error')
+                                         + (' revert' if 'revert' in str(err).lower() else ''))
                 return obj
             except Exception as exc:
                 # Do not persist URLs, raw JSON, exception arguments or credentials.
-                reason = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+                reason = str(exc) if isinstance(exc,_ResponseError) else type(exc).__name__
                 with self.lock:
                     self.failures += 1
                     if len(self.errors)<12:
@@ -153,11 +246,21 @@ class HTTP:
         raise RuntimeError(f'{p.hostname} {reason}')
 
 
-ALCHEMY_DOMAIN = 'g.alchemy.com'
-ALCHEMY_PREFIX = '/v2/'
-ALCHEMY_ROUTE = '.' + ALCHEMY_DOMAIN + ALCHEMY_PREFIX
-ALCHEMY = {'eth':'eth','arb':'arb','op':'opt','base':'base','pol':'polygon','bsc':'bnb',
-           'avax':'avax','linea':'linea','world':'worldchain','zksync':'zksync'}
+def _alchemy_batches(calls):
+    limit=setting('ALCHEMY_BATCH_MAX',5)
+    budget=_cups()
+    group=[]
+    total=0
+    for call in calls:
+        cost=_cost(call)
+        if group and (len(group)>=limit or total+cost>budget):
+            yield group
+            group=[]
+            total=0
+        group.append(call)
+        total+=cost
+    if group:
+        yield group
 
 
 class RPC:
@@ -167,12 +270,19 @@ class RPC:
         self.c = c
         self.http = http
         self.spec = EVM[c]
+        self.alchemy_primary = os.getenv('ALCHEMY_PRIMARY')=='1'
         key = os.getenv(ALCHEMY_KEY_ENV)
         custom = os.getenv(c.upper()+'_RPC_URL','')
-        self.urls = [u.strip() for u in custom.split(',') if u.strip()]
-        if key and c in ALCHEMY:
-            self.urls.append(f'https://{ALCHEMY[c]}-mainnet{ALCHEMY_ROUTE}{key}')
-        self.urls = list(dict.fromkeys(self.urls + list(self.spec['urls'])))
+        custom = [u.strip() for u in custom.split(',') if u.strip()]
+        self.alchemy_url = f'https://{ALCHEMY[c]}-mainnet{ALCHEMY_ROUTE}{key}' if key and c in ALCHEMY else None
+        managed = [self.alchemy_url] if self.alchemy_url else []
+        public = list(self.spec['urls'])
+        if self.alchemy_primary:
+            urls = custom + managed + public
+        else:
+            # Stable ordering keeps World Chain's public endpoint ahead of the keyed one.
+            urls = sorted(public + custom + managed,key=lambda u:_alchemy(urlsplit(u).hostname or ''))
+        self.urls = list(dict.fromkeys(urls))
         self.good = set()
 
     @staticmethod
@@ -186,28 +296,40 @@ class RPC:
                 raise RuntimeError('chainId mismatch')
             self.good.add(url)
 
+    def _batch_at(self,url,calls,alchemy,allow_error):
+        groups=_alchemy_batches(calls) if alchemy else (calls,)
+        result=[]
+        for group in groups:
+            doc=self.http.request(url,group,timeout=12)
+            if not isinstance(doc,list):
+                raise RuntimeError('batch rejected')
+            by={x['id']:x for x in doc if isinstance(x,dict) and 'id' in x}
+            ids=[call['id'] for call in group]
+            if len(doc)!=len(ids) or any(i not in by or (not allow_error and by[i].get('result') is None)
+                                         for i in ids):
+                raise RuntimeError('incomplete batch')
+            values=[by[i].get('result') for i in ids]
+            if all(x is None for x in values) and not all('revert' in str(x).lower() for x in doc):
+                raise RuntimeError('batch failed')
+            result.extend(values)
+        return result
+
     def send(self, calls, batch=False, allow_error=False):
         errors = []
         for url in self.urls[:]:
             try:
                 self.check(url)
-                doc = self.http.request(url,calls,timeout=12)
+                alchemy=_alchemy(urlsplit(url).hostname or '')
                 if batch:
-                    if not isinstance(doc,list):
-                        raise RuntimeError('batch rejected')
-                    by = {x['id']: x for x in doc if isinstance(x,dict) and 'id' in x}
-                    if any(i not in by or (not allow_error and by[i].get('result') is None)
-                           for i in range(len(calls))):
-                        raise RuntimeError('incomplete batch')
-                    result = [by[i].get('result') for i in range(len(calls))]
-                    if all(x is None for x in result) and not all('revert' in str(x).lower() for x in doc):
-                        raise RuntimeError('batch failed')
+                    result=self._batch_at(url,calls,alchemy,allow_error)
                 else:
+                    doc = self.http.request(url,calls,timeout=12)
                     result = doc['result']
                     if result is None:
                         raise RuntimeError('empty RPC response')
-                self.urls.remove(url)
-                self.urls.insert(0,url)
+                if not alchemy or self.alchemy_primary:
+                    self.urls.remove(url)
+                    self.urls.insert(0,url)
                 return result
             except (ValueError,KeyError,TypeError,RuntimeError) as e:
                 errors.append(str(e) if isinstance(e,RuntimeError) else 'response shape')
@@ -272,28 +394,26 @@ class RPC:
                 return v['result']
 
 
+def alchemy_inventory(c):
+    return os.getenv('ALCHEMY_INVENTORY')=='1' and c in ALCHEMY and bool(os.getenv(ALCHEMY_KEY_ENV))
+
+
 def token_page(http,c,address,page):
     """Inventory hint only. All nonzero amounts must be re-read by RPC."""
     from .chains import EVM
     cid = EVM[c]['id']
     key = (os.getenv(api_key_name('bscscan')) if c=='bsc' else '') or os.getenv(api_key_name('etherscan'))
-    if key and not page.get('provider','').startswith(('route','block')):
-        q = urlencode(dict(module='account',action='addresstokenbalance',chainid=cid,address=address,
-                           page=page.get('page',1),offset=100,apikey=key))
-        try:
-            v = http.request('https://api.etherscan.io/v2/api?'+q)
-            if isinstance(v.get('result'),list):
-                return [z['TokenAddress'] for z in v['result']],(
-                    {'page':page.get('page',1)+1,'provider':'etherscan'} if len(v['result'])>=100 else {})
-        except (RuntimeError,KeyError):
-            pass
-    if os.getenv(ALCHEMY_KEY_ENV) and c in ALCHEMY and page.get('provider','alchemy')=='alchemy':
+    use_alchemy=alchemy_inventory(c)
+    if page.get('provider')=='alchemy' and not use_alchemy:
+        # Resume this address on a public indexer, never pass on an Alchemy cursor.
+        page={}
+    if use_alchemy and page.get('provider','alchemy')=='alchemy':
         try:
             rpc=RPC(c,http)
             payload=[address,'erc20']
             if page.get('pageKey'):
                 payload.append({'pageKey':page['pageKey']})
-            url=next(u for u in rpc.urls if ALCHEMY_ROUTE in u)
+            url=rpc.alchemy_url
             rpc.check(url)
             v=http.request(url,rpc.body('alchemy_getTokenBalances',payload))['result']
             return [x['contractAddress'] for x in v['tokenBalances'] if x.get('tokenBalance') and int(x['tokenBalance'],16)],(
@@ -301,8 +421,23 @@ def token_page(http,c,address,page):
         except (RuntimeError,ValueError,TypeError,KeyError):
             if page.get('pageKey'):
                 raise
-    if c not in ('eth','base','pol','arb','op','world','linea','avax'):
-        raise RuntimeError('유료 보유 목록 미지원 또는 권한 없음')
+    if (c in SITES or c=='avax') and not (page.get('provider')=='etherscan' and key):
+        try:
+            return _public_token_page(http,c,cid,address,page)
+        except (RuntimeError,KeyError):
+            if not key or page.get('provider') in ('block','route'):
+                raise
+    if key:
+        q = urlencode(dict(module='account',action='addresstokenbalance',chainid=cid,address=address,
+                           page=page.get('page',1),offset=100,apikey=key))
+        v = http.request('https://api.etherscan.io/v2/api?'+q)
+        if isinstance(v.get('result'),list):
+            return [z['TokenAddress'] for z in v['result']],(
+                {'page':page.get('page',1)+1,'provider':'etherscan'} if len(v['result'])>=100 else {})
+    raise RuntimeError('보유 목록 미지원 또는 권한 없음')
+
+
+def _public_token_page(http,c,cid,address,page):
     if c in ('eth','avax') and page.get('provider','')!='block':
         url = f'https://api.routescan.io/v2/network/mainnet/evm/{cid}/address/{address}/erc20-holdings?limit=100'
         try:

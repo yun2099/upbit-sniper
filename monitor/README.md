@@ -156,17 +156,24 @@ chmod 600 monitor/.env
 | 설정 | 용도 |
 |---|---|
 | `ETH_RPC_URL`, `BSC_RPC_URL` 등 | 체인 키를 대문자로 써서 지정한다. 쉼표로 HTTPS 주소를 나열할 수 있다. EVM에서는 체인 ID부터 대조한다. |
-| [Alchemy 키 설정](.env.example#L6) | 지원 네트워크의 전용 RPC 및 [Alchemy 토큰 보유 목록](https://www.alchemy.com/docs/reference/alchemy-gettokenbalances)을 우선한다. |
+| [Alchemy 키 설정](.env.example#L6) | 기본값 `ALCHEMY_PRIMARY=0`은 공개 RPC를 먼저 시도한다. Alchemy가 한 번 성공해도 다음 조회는 공개 RPC부터 시작한다. `1`이면 별도 지정한 RPC와 Alchemy를 공개 RPC보다 우선한다. |
+| `ALCHEMY_CUPS=200` | 한 프로세스의 모든 체인과 워커가 공유하는 초당 추정 CU 한도다. 30~5000 사이의 정수로 조절한다. |
+| `ALCHEMY_BATCH_MAX=5` | Alchemy로 보낼 배치의 최대 호출 수다. 추정 CU 합계가 한도를 넘으면 더 작게 나눈다. |
+| `ALCHEMY_INVENTORY=0` | 보유 목록은 Routescan·Blockscout 등으로 확인한다. `1`로 설정하고 키를 등록하면 지원 체인에서 [Alchemy Token API](https://www.alchemy.com/docs/reference/alchemy-gettokenbalances)를 사용한다. 일반 RPC의 예비 경로 설정과 독립적이다. |
 | `ETHERSCAN_API_KEY`, `BSCSCAN_API_KEY` | [Etherscan V2 보유 목록](https://docs.etherscan.io/api-reference/endpoint/addresstokenbalance)과 [로그 대체 조회](https://docs.etherscan.io/api-reference/endpoint/getlogs-topics)에 사용한다. BSC는 BSCSCAN 변수의 V2 호환 키를 우선한다. 체인별 요금제와 키 권한에 따라 제한된다. |
 | `HELIUS_API_KEY`, `TRON_ARCHIVE_RPC_URL` | Solana 전용 RPC와 Tron 과거 블록을 지원하는 JSON-RPC를 지정한다. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | 둘 다 지정하면 [텔레그램 봇](https://core.telegram.org/bots/api#sendmessage)이 새 경보를 발송한다. 수신자가 봇 대화를 시작하거나 채널 쓰기 권한을 부여해야 한다. |
 | `DISCORD_WEBHOOK_URL` | 본인 채널의 [Discord 웹훅](https://docs.discord.com/developers/resources/webhook#execute-webhook)을 입력한다. 멘션은 끈다. |
 | `ALERT_GRADES` | 기본 `CRITICAL,HIGH,WATCH`. 상위만 받으려면 `CRITICAL,HIGH`로 설정한다. IGNORED는 전송하지 않는다. |
-| `HOST_RPS`, `WORKERS` | 호스트별 요청률 기본 4, 우선 체인 동시 작업 기본 6. Blockscout·Routescan·TronGrid는 0.8회/초로 보수적으로 제한한다. |
+| `HOST_RPS`, `WORKERS` | 일반 호스트별 요청률 기본 4, 우선 체인 동시 작업 기본 6. Blockscout·Routescan·TronGrid는 0.8회/초로 보수적으로 제한한다. Alchemy RPC에는 공용 CU 한도를 적용한다. |
 | `MC_SIZE`, `MC_BATCHES` | BSC의 한 호출당 조합 180개, 한 주기 4묶음. `--once` 한 차례는 기본 최대 720쌍이다. 데몬은 검사 위치를 이어간다. |
 | `INITIAL_BLOCKS`, `MAX_BLOCKS`, `BLOCK_BATCH` | 기본 1, 32, 8. ETC는 요청 크기 제한 때문에 한 블록씩 전송한다. `ETH_CONFIRM` 등으로 체인별 대기 수를 변경할 수 있다. |
 
-키가 없으면 로컬 DB와 CSV·HTML로만 확인한다. 경보 ID와 채널별 발송 성공 상태를 저장하며, 실패한 전송은 다음 주기에 지수 백오프로 재시도한다. 이미 처리한 과거 경보를 새 채널에 소급 발송하지 않는다. 외부 서버가 메시지를 받은 직후 응답이 유실되거나 DB 기록 전 프로세스가 종료되면 재전송될 수 있다.
+`--once`와 `--daemon`은 Alchemy 요청당 `alchemy_getAssetTransfers` 120 CU, `eth_getLogs` 75 CU, `alchemy_getTokenBalances`와 `eth_call` 각각 26 CU, 기타 메서드 20 CU로 계산한다. 한 번의 호출 비용이 설정치보다 크면 대기 후 단독 전송한다. 429나 처리량 초과 오류가 오면 모든 체인의 Alchemy 호출을 일시 중지한다. 기본 대기 시간은 30초이며 `Retry-After`가 있으면 최대 600초까지 반영한다.
+
+이 한도는 모니터 내부의 추정치다. 다른 서버나 프로세스에서 같은 계정을 쓰면 그만큼 `ALCHEMY_CUPS`를 낮춰 여유를 둔다. 수동 `--reverse-scan`은 별도 한도를 쓴다. 기존 `.env`에 새 설정이 없어도 기본값을 적용한다.
+
+알림 키가 없으면 로컬 DB와 CSV·HTML로만 확인한다. 경보 ID와 채널별 발송 성공 상태를 저장하며, 실패한 전송은 다음 주기에 지수 백오프로 재시도한다. 이미 처리한 과거 경보를 새 채널에 소급 발송하지 않는다. 외부 서버가 메시지를 받은 직후 응답이 유실되거나 DB 기록 전 프로세스가 종료되면 재전송될 수 있다.
 
 ## 감지와 검증
 
