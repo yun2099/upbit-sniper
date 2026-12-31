@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from .. import db
 from ..providers import ALCHEMY_ROUTE
-from ..config import ROOT, PARENT, NA, kst, load_env
+from ..config import ALCHEMY_KEY_ENV, ROOT, PARENT, NA, kst, load_env
 
 RUN=ROOT/'runs'/'early_detection'
 OUT=ROOT/'exports'
@@ -41,7 +41,7 @@ def patterns():
         for val in (v.strip().strip("\"'"),os.getenv(k,'')):
             if val:
                 secrets.update([val,quote(val,safe=''),quote_plus(val),val.replace('/','\\/')])
-    require(secrets and os.getenv('ALCHEMY_API_KEY'),'검증용 설정 미확인')
+    require(secrets and os.getenv(ALCHEMY_KEY_ENV),'검증용 설정 미확인')
     return {s.encode() for s in secrets}|{ALCHEMY_ROUTE.encode(),ALCHEMY_ROUTE.replace('/',r'\/').encode()}
 
 def audit(files):

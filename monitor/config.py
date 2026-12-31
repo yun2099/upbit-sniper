@@ -17,6 +17,14 @@ EVM_ADDR = re.compile(r'0x[0-9a-fA-F]{40}')
 CORE = ('eth', 'bsc', 'base', 'arb', 'op', 'pol', 'world', 'linea', 'avax', 'kaia')
 
 
+def api_key_name(provider):
+    """Environment variable name for an API provider, independent of its value."""
+    return f'{provider.upper()}_API_KEY'
+
+
+ALCHEMY_KEY_ENV = api_key_name('alchemy')
+
+
 def load_env():
     f = ROOT / '.env'
     if not f.exists():

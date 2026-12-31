@@ -14,6 +14,12 @@ data/*
 scripts/
 reports/*
 !reports/*.md
+# 검증 보고서와 함께 공개할 고정 CSV만 허용
+!reports/bithumb_multichain_candidates_20261231.csv
+!reports/new_seeds_added_20261231.csv
+!reports/postmortem_20261231_txs.csv
+!reports/postmortem_discovered_wallets_20261231.csv
+!reports/postmortem_txs_20261231.csv
 reports/*.html
 reports/*.zip
 
@@ -27,6 +33,7 @@ reports/*.zip
 !/monitor/VALIDATION.md
 !/monitor/closed_markets.json
 !/monitor/labels.example.json
+!/monitor/safe_watchlist.example.json
 !/monitor/oneshot/
 !/monitor/tests/
 !/monitor/web/
@@ -64,4 +71,11 @@ monitor/dashboard-preview.png
 .DS_Store
 **/__pycache__/
 *.pyc
+*.pyo
+*.tmp
+*.bak
+*.swp
+.cache/
+.pytest_cache/
+.venv/
 *.zip

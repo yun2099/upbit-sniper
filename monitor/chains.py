@@ -88,6 +88,21 @@ OTHER = {
 
 # Labels establish monitoring scope only. Do not treat them as proof of ownership.
 EXTRA_SEEDS = [
+    ("evm", "bithumb_event", "0x46e21fa3a6b5d2ec25dd756d445891e3ef9fbb51", "빗썸 B · ES 및 분할 입금 대조 · 체인별 귀속 검증 필요"),
+    ("evm", "bithumb_funder", "0x4c18e3a2e35ad4f324ecd34c88074271d0643edf", "빗썸 B 최초 가스 공급원 · Ethereum·Base·BSC 지급 확인"),
+    ("eth", "bithumb_funder", "0xef317e433b0836f294866d43f67d6871b609b351", "빗썸 B 대형 ETH 공급원"),
+    # 2026-12-31 · reports/new_seeds_added_20261231.csv (KST, proof links)
+    ("base", "bithumb_event", "0xfe1b5c710c7bd388065b1219fa7565b28693d75c", "빗썸 B3/AVNT/SAPIEN 분할 입금 및 전액 집금 · 0xa41a9b7cd310c7bfb7b49545c7515767a95bf433ecb55c9f97ecd615770bc138"),
+    ("bsc", "bithumb_event", "0x700e61dd3aa4fa1e6a7ed9769bb25373c0f4da52", "빗썸 PARTI/XTER/CYS 분할 입금 및 전액 집금 · 0xe11ebb5f256933e12d4b2ca5d33300d214520ea49af5b79804b3e39b68862272"),
+    ("eth", "collector", "0x96ec6b5f71588a0e05b06b69f07705b9e56f9585", "업비트 TURBO · 집금 목적지 · 0x183993a8529e1e39d171e322664ed037d98184adf62301257dfdab7bd7645ed7"),
+    ("solana", "hot", "7egE1cj5NwWhakQgCNcLheQ6GvWGqGYswET3Er3vgUcs", "업비트 USDGO · 집금 소유 주소 · 44NMfKn1SqQAaChnRk4P6kxFywYmdA4urZ26d1oCV99ZA1bYqXo6TePaLXz3PAyEiuMAFccLRmVie4m2817EahhV"),
+    ("solana", "hot", "9AEoEkC7jw7iHEUZWePG8zLBg8ViVmsYG7GDBpnvfZ4w", "업비트 USDGO · 집금 소유 주소 · 474LDvEx2AH36RmguPHJ2tBSZDQcvyojQz155r3C5TBXBnTn7smw9t4F9uovgmAVqLcpHz6h2Frxvrp5t9JQ1UCr"),
+    ("solana", "gas", "2Jw5hGHsfU7B62mcD4KnASKGD1WJHQufR1LAM17QqHHV", "업비트 SOL · 공동 서명 수수료 지급원 · 4CbcA5cEPQACDd5MdF6QgerkRLXRvvvLicR7pzv9dMMgWhuj6oxuMGiQAG1Fogm2DXwDeSgq5eJb7ryJfxhbzZyQ"),
+    ("solana", "gas", "8Ls1xgw2gDJC2EenQTzNMHMEZZEQmbaKkpLGuKyj2U6W", "업비트 SOL · 공동 서명 수수료 지급원 · 466MFGVG6eB9caDBxWngRrgAwEnhJfgutuGFXVAMBREEGQzFbfkqeonhngUhP48xA54APDL8c5odyoWuJz7ZDCEj"),
+    ("solana", "observe", "C4KZpdSQKnqD9F935jLrpyQfyNTocusCaxM5gEDSYeAe", "업비트 USDGO + POPCAT · 입금 중계 소유 주소 · 44NMfKn1SqQAaChnRk4P6kxFywYmdA4urZ26d1oCV99ZA1bYqXo6TePaLXz3PAyEiuMAFccLRmVie4m2817EahhV"),
+    ("solana", "hot", "2Y6deWqV1WVa1EjXDa9RP5SKZmN1QmNjoSdoFXvyeZgq", "업비트 POPCAT · 첫 집금 · 4oEWW3yuuPkkuTWaUN5KFGVAQKknd7UfxUFanY4QFrSX7TUqPbYBxhrFCQDhFtVsLjDXUUBQ3o1y7Q1q6CVpX2so"),
+    ("solana", "hot", "GJPKX2RNKTvGcyZtZktuweXwbarwNM4e1S4TDFKrdf2m", "업비트 POPCAT · 소액 후속 수신 · 2pGL1ETUsBrFiSLtcaaXE3qB6uF92wGBzcLqDPcYvUDgA9xE6UttUbdAyVhHsMzk7LtNo6iH1PqUQYCv7kZ7Juuj"),
+    ("solana", "gas", "FHDSimVB8HjBZabAZSt83kRreog7eYFWwampGws9cZhD", "업비트 USDGO 및 POPCAT 집금 수수료 · 기존 시드 공동 서명 · T2HbPWpq1LcfWQp9v5jg8FqTZaQxdJRw1MbVwW4PqTKJxRN6MMyXduT82GGm32SpUHD3xNJmE8ERqKJHkNidFmA"),
     ("op", "gas", "0x9aa7339636fc99b3f4bf657fc60232df3c7e1ef0", "WCT·WLD 공통 집금 8건에서 역추적한 추정 송금원"),
     ("kaia", "gas", "0xbadfc1fb53760a67633227fb3248ab1f8b1e3ec6", "USDT 공통 집금 180건에서 역추적한 추정 송금원"),
     ("tron", "hot", "TASUAUKXCqvwYjesEWv22pFjRsCeF4NKot", "Tronscan 운영 라벨 표본"),

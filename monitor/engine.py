@@ -2,11 +2,11 @@
 from decimal import Decimal as D
 import json
 import os
-from . import ata, db, notify
+from . import ata, bithumb, db, notify
 from .config import NA, ZERO, explorer, now, pack, fmt, setting
 from .chains import EVM
 
-DIRECT={'event','deposit','gas_receiver','observe'}
+DIRECT={'event','deposit','gas_receiver','observe','collector'}
 FUNDS={'cold','main','hot','gas','cross_hot'}
 CEX=set("""
 0x690c3eebf6ee237f00fc96f9766282f096c191cc 0x28c6c06298d514db089934071355e5743bf21d60
@@ -65,7 +65,7 @@ class Engine:
                 db.add(self.db,'evm','mirror',addr,self.c+' 신규 수신 · 타 체인 대조',ts=ts)
 
     def recent(self,a,token='',kind=None,since=0):
-        sql='SELECT * FROM paths WHERE chain=? AND dst=? AND token=? AND ts>=?'
+        sql="SELECT * FROM paths WHERE track!='BT' AND chain=? AND dst=? AND token=? AND ts>=?"
         args=[self.c,a,token,since]
         if kind:
             sql+=' AND kind=?'
@@ -77,14 +77,14 @@ class Engine:
 
     def path(self,e,track,kind,hop,path,prior=None):
         elapsed=e['ts']-prior['ts'] if prior and prior['ts']<=e['ts'] else None
-        return row(self.db,'paths',dict(id=self.key(e),ts=e['ts'],chain=self.c,track=track,
+        return row(self.db,'paths',dict(id=('BT:' if track=='BT' else '')+self.key(e),ts=e['ts'],chain=self.c,track=track,
                    hop=hop,src=e['src'],dst=e['dst'],asset=e['asset'],token=e.get('token',''),
                    amount=e['amount'],tx=e['tx'],link=explorer(self.c,e['tx']),path=path,kind=kind,
                    block=self.height,elapsed=elapsed))
 
     def alert(self,e,track,grade,kind,wallet,hop,path,reason,detail=None):
-        key=self.key(e)
-        if track!='T3' and ('cross_hot' in self.roles(path.split(' → ')[0]) or 'mirror' in self.roles(wallet) and 'observe' in self.roles(wallet)) and grade in ('HIGH','CRITICAL'):
+        key=('BT:' if track=='BT' else '')+self.key(e)
+        if track not in ('T3','BT') and ('cross_hot' in self.roles(path.split(' → ')[0]) or 'mirror' in self.roles(wallet) and 'observe' in self.roles(wallet)) and grade in ('HIGH','CRITICAL'):
             grade='WATCH'
             reason+=' · 다른 체인의 동일 주소로 귀속 미확인'
         data=dict(id=key,ts=e['ts'],chain=self.c,track=track,grade=grade,kind=kind,
@@ -150,6 +150,7 @@ class Engine:
                        dict(original=r['tx'],test_alert=r['alert'],block=self.height,trigger=e))
 
     def native(self,e):
+        bithumb.native(self,e)
         a,b=e['src'],e['dst']
         src=self.roles(a)
         parent=self.w.get(a,{}).get('relay')
@@ -307,13 +308,15 @@ class Engine:
                    d['destination']+' · '+support+' · 목적지 최종 수령 미확인',d)
 
     def token(self,e):
+        if self.c in EVM:
+            bithumb.token(self,e)
         if self.c=='solana' and ata.movement(self,e):
             return
         a,b,t=e['src'],e['dst'],e['token']
         ra,rb=self.roles(a),self.roles(b)
         if ('reverse_watch' in ra and e.get('verified') and not e.get('snapshot')
                 and e.get('tx_from')==a and a!=b and b not in self.blocked and not e.get('router')
-                and (rb&{'hot','main','cold'} or b in self.labels.get('collectors',{}).get(self.c,[]))):
+                and (rb&{'hot','main','cold','collector'} or b in self.labels.get('collectors',{}).get(self.c,[]))):
             self.promote(e,a)
         previous=self.tokens.get((a,t))
         sender=self.w.get(a,{}).get('relay')

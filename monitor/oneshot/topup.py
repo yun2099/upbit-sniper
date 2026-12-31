@@ -2,7 +2,7 @@
 import os,sys,collections,time,csv,json,sqlite3,threading,traceback,math
 from .alchemy import BASE,OUT,CHAINS,save,read
 from .. import db,providers,markets,other
-from ..config import CORE,ROOT,PARENT,kst,pack,units,now,NA,EVM_ADDR,ZERO
+from ..config import ALCHEMY_KEY_ENV, CORE,ROOT,PARENT,kst,pack,units,now,NA,EVM_ADDR,ZERO
 from ..providers import Bucket,HTTP,RPC
 from ..chains import EVM
 from ..scanner import integer,parse_logs
@@ -13,7 +13,7 @@ from . import portal,accounts,complete,capture
 from .graph import parse,profile
 from .enrich import token_meta
 from collections import Counter,defaultdict
-os.environ.pop('ALCHEMY_API_KEY',None)
+os.environ.pop(ALCHEMY_KEY_ENV,None)
 os.environ['HOST_RPS']='3'
 C=CORE+('solana','xrp','tron')
 INDEX=[c for c in CORE if c in portal.DS]

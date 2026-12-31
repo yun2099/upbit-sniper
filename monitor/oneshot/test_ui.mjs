@@ -41,7 +41,28 @@ try {
  for(let j=0;j<50;j++){await wait(130); if(await ev('document.querySelector("#mode")?.textContent==="오프라인 스냅샷"'))break;}
  const hasInventory=await ev('!!document.querySelector("#tab-inventory")');
  assert.equal(await ev('document.querySelector("#error").hidden'),true);
- if(process.argv[3]==='early'){
+ if(process.argv[3]==='intel'){
+   await ev('document.querySelector("#tab-intel_watchlist_rank").click()');
+   assert.equal(await ev('document.querySelector("#intelTabs").hidden'),false);
+   assert.ok(await ev('document.querySelector("#rows").innerText.includes("ACH")'));
+   await ev('let rankFilter=document.querySelector(\'select[aria-label="T3 우선 검사"]\'); rankFilter.value="1"; rankFilter.dispatchEvent(new Event("change"))');
+   await ev('document.querySelector("#q").value="ACH"; document.querySelector("#q").dispatchEvent(new Event("input"))');
+   await wait(400);
+   assert.ok(await ev('document.querySelector("#rows").innerText.includes("Alchemy Pay")'));
+   await ev('document.querySelector("#tab-snapshot_proposals").click()');
+   assert.ok(await ev('document.querySelector("#rows").innerText.includes("Telcoin")'));
+   await ev('document.querySelector("#rows tbody tr button").click()');
+   assert.ok(await ev('document.querySelector("#detailBody a").href.startsWith("https://snapshot.org/")'));
+   await ev('document.querySelector("#close").click()');
+   await ev('document.querySelector("#tab-safe_pending").click()');
+   assert.ok(await ev('document.querySelector("#rows").innerText.includes("nonce")'));
+   for (let tab of ["exchange_diff","intel_signals","intel_coverage"]) {
+     await ev('document.querySelector("#tab-'+tab+'").click()');
+     assert.ok(await ev('document.querySelector("#error").hidden'));
+   }
+   await ev('document.querySelector("#tab-intel_watchlist_rank").click()');
+   console.log("PASS T4 ranking, priority filter, search, Snapshot reference, Safe, exchange, audit");
+ }else if(process.argv[3]==='early'){
    assert.equal(await ev('document.querySelector("#findings").innerText.includes("T3")'),true);
    assert.equal(await ev('document.querySelector("#findings").innerText.includes("Solana ATA")'),true);
    assert.equal(await ev('let t3=document.querySelector(\'select[aria-label="트랙"]\'); t3.value="T3"; t3.dispatchEvent(new Event("change")); t3.value'),"T3");

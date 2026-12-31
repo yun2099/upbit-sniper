@@ -1,0 +1,10 @@
+[
+  {"chain":"eth","symbol":"LDO","address":"0x87D93d9B2C672bf9c9642d853a8682546a5012B5","source":"Lido · Liquidity Observation Lab"},
+  {"chain":"eth","symbol":"LDO","address":"0x834560F580764Bc2e0B16925F8bF229bb00cB759","source":"Lido · TRP"},
+  {"chain":"eth","symbol":"LDO","address":"0xFc832dA3D688352C0aB1A32136c7fABbB16d66E6","source":"Lido · LOL distribution"},
+  {"chain":"eth","symbol":"LDO","address":"0xC18F11735C6a1941431cCC5BcF13AF0a052A5022","source":"Lido · Aave incentives"},
+  {"chain":"eth","symbol":"BAL","address":"0x0EFcCBb9E2C09Ea29551879bd9Da32362b32fc89","source":"Balancer · Treasury"},
+  {"chain":"eth","symbol":"BAL","address":"0x7c68c42De679ffB0f16216154C996C354cF1161B","source":"Balancer · Protocol fees"},
+  {"chain":"base","symbol":"LDO","address":"0x4f793e5d1d71dbbcEE34E39A5aD3c6bA5b11e935","source":"Lido · Aave incentives"},
+  {"chain":"arb","symbol":"LDO","address":"0x5A9d695c518e95CD6Ea101f2f25fC2AE18486A61","source":"Lido · LOL distribution"}
+]

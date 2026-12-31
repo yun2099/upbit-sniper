@@ -8,6 +8,14 @@
     alerts: ["경보", "등급 순위와 무관하게 최신 기록부터 표시합니다.", "심볼, 지갑, 거래 해시 검색"],
     watch: ["보류", "추가 확인이 필요한 WATCH 경보입니다. 지갑 소유와 거래지원 여부는 미확인입니다.", "보류 근거, 계약, 지갑 검색"],
     ...(live||snapshot?.reverse_scan ? {reverse_scan:["T3 검사","최근 수동 검사입니다. 테스트 수량만으로 실제 시험 입금을 확정할 수 없습니다.","심볼, 계약, 이름, 판정 근거 검색"]} : {}),
+    ...(live||snapshot?.intel_watchlist_rank ? {
+      intel_watchlist_rank:["T4 · 사전 인텔리전스","거래소 교집합 순위와 T3 우선 검사 대상입니다. 점수는 상장 확률을 뜻하지 않습니다.","심볼, 거래소, 계약, 선정 근거 검색"],
+      intel_signals:["T4 관측 기록","조사별 기록입니다. 동일 제안이나 대기 거래가 반복될 수 있습니다.","프로젝트, 심볼, 유형, 출처 검색"],
+      snapshot_proposals:["Snapshot 제안","최근 조사에서 키워드가 확인된 제안입니다. 상세에서 문맥과 원문을 확인하세요.","제안 제목, 공간, 키워드 검색"],
+      safe_pending:["Safe 대기 큐","현재 nonce 이상의 미실행 호출입니다. 승인은 실제 출금에 포함되지 않습니다.","Safe, 수신자, 계약, 심볼 검색"],
+      exchange_diff:["거래소 변경","직전 유효 관측과 비교한 변화입니다. 첫 기준선과 접근 제한은 제외합니다.","거래소, 네트워크, 심볼, 이전 상태 검색"],
+      intel_coverage:["T4 조회 범위","최신 조사에서 항목별로 확인된 응답입니다. 0은 HTTP 응답이 없는 경우입니다.","출처, 프로젝트, 도메인, 확인 상태 검색"]
+    } : {}),
     ...(snapshot?.inventory ? {inventory:["보유 계약","체인별 양수 잔액 계약입니다. 상세에서 지갑과 검증 근거를 확인하세요.","계약, 지갑, 심볼, 분류 검색"]} : {}),
     chains: ["체인 상태", "실패율은 누적 실패 요청 수를 전체 요청 수로 나눈 값입니다.", "체인명, 네트워크 코드, 상태 검색"],
     wallets: ["감시 지갑", "같은 주소도 체인과 역할에 따라 여러 행으로 표시됩니다.", "주소, 등록 근거 검색"],
@@ -16,6 +24,8 @@
     ignored: ["제외 로그", "경보 집계에서 제외한 기록과 근거입니다.", "제외 근거, 심볼, 거래 해시 검색"]
   };
   const labels = {
+    reference:"원문",section:"영역",score:"종합 점수",base_score:"교집합 점수",venues:"거래소",priority:"T3 우선 검사",
+    item:"조회 항목",code:"HTTP",previous:"직전 자료 (KST)",
     run:"조사 번호",rank:"선정 순위",logs:"양수 전송",tests:"테스트 수량 구간",pairs:"정수 조합",hits:"신규 등록",note:"조합 판정 내역",
     category:"분류",outside:"733개 기준",gecko:"CoinGecko",holders:"보유 지갑 수",addresses:"보유 지갑",supply:"총공급량",decimals:"소수 자릿수",price:"DEX 단가 ($)",first_in:"최초 수신 (KST)",sender:"송신자",sender_type:"송신자 분류",verified:"대조 일치",dex_time:"DEX 조회 (KST)",
     destination_tag:"Destination Tag",issuer:"발행자",paired_total:"동일 태그 합계",chain:"체인", grade:"등급", role:"역할", status:"상태", track:"트랙", hop:"홉", kind:"유형", active:"감시 상태",
@@ -27,12 +37,12 @@
     asset:"자산", block:"블록 번호", elapsed:"경과 시간(초)", canonical:"공식 브리지", recipient:"목적지 주소", evidence:"판별 근거"
   };
   const values = {
-    status:{ok:"정상", partial:"부분 조회", error:"오류", height:"높이만 조회", unsupported:"미지원", pending:"대기",done:"완료",queued:"미완료"},
-    role:{hot:"핫월렛",main:"분배 지갑",gas:"가스 송금원",cold:"콜드월렛",event:"이벤트",deposit:"입금 풀",recovery:"반환 회수",
+    priority:{0:"일반 · 보류",1:"우선 검사"},status:{ok:"정상", partial:"부분 조회", error:"오류", height:"높이만 조회", unsupported:"미지원", pending:"대기",done:"완료",queued:"미완료"},
+    role:{collector:"집금처",bithumb_event:"빗썸 이벤트",bithumb_funder:"빗썸 공급원",bithumb_watch:"빗썸 교체 후보",hot:"핫월렛",main:"분배 지갑",gas:"가스 송금원",cold:"콜드월렛",event:"이벤트",deposit:"입금 풀",recovery:"반환 회수",
       observe:"관찰 대상",pool_watch:"분배 후보",relay:"릴레이", gas_receiver:"가스 수신",gas_target:"가스 수신",candidate:"후보",pruned:"추적 중단",
       sol_funded:"소액 SOL 수신",reverse_watch:"T3 · 미귀속 감시"},
     grade:{WATCH:"WATCH · 보류"},active:{1:"감시 중",0:"비활성"},supported:{1:"지원",0:"미지원"},canonical:{1:"공식",0:"제3자"},
-    track:{T1:"T1 · 이벤트",T2:"T2 · 릴레이",T3:"T3 · 역방향 정수 입금"},sent:{local:"로컬",telegram:"텔레그램",discord:"디스코드"},
+    track:{BT:"BT · 빗썸",T4:"T4 · 사전 인텔리전스",T1:"T1 · 이벤트",T2:"T2 · 릴레이",T3:"T3 · 역방향 정수 입금"},sent:{local:"로컬",telegram:"텔레그램",discord:"디스코드"},
     chain:{evm:"EVM 공통",eth:"Ethereum",base:"Base",bsc:"BNB Smart Chain",pol:"Polygon",arb:"Arbitrum",op:"Optimism",
       avax:"Avalanche",linea:"Linea",world:"World Chain",kaia:"Kaia",solana:"Solana",tron:"TRON",xrp:"XRP Ledger"}
   };
@@ -133,6 +143,11 @@
     }));
   }
 
+  if ((location.hash.toLowerCase()==="#t4" || document.body.dataset.panel==="t4") && tabs.intel_watchlist_rank) {
+    view.tab="intel_watchlist_rank";
+    $("q").placeholder=tabs[view.tab][2];
+    $("q").setAttribute("aria-label",tabs[view.tab][2]);
+  }
   let summary, activeRequest, lastRows="", lastFilters="", lastMetrics="", paused=false, timer;
   const options = (tab) => tab==="watch" ?
     Object.fromEntries(Object.entries(summary.filters.alerts).filter(([k])=>k!=="grade")) : summary.filters[tab];
@@ -148,18 +163,25 @@
     if (summary) controls();
     refresh();
   }
+  const isIntel = key => key.startsWith("intel_") || ["snapshot_proposals","safe_pending","exchange_diff"].includes(key);
+  const intelHome = "intel_watchlist_rank";
+  const ranks = button("교집합 순위",()=>change(intelHome));
+  $("intelTabs").append(ranks);
   for (const [key,[name]] of Object.entries(tabs)) {
     const btn=button(name,()=>change(key));
     btn.id="tab-"+key;
     btn.append(el("small","–"));
-    $("tabs").append(btn);
+    $(isIntel(key) && key!==intelHome ? "intelTabs" : "tabs").append(btn);
   }
   function controls() {
     const {tab,filters}=view;
+    $("intelTabs").hidden=!isIntel(tab);
+    ranks.setAttribute("aria-pressed",String(tab===intelHome));
     for (const key of Object.keys(tabs)) {
       const button=$("tab-"+key);
+      if(isIntel(key)) button.hidden=!(key in summary.counts);
       if(key==="reverse_scan") button.hidden=!summary.counts[key];
-      button.setAttribute("aria-pressed",key===tab?"true":"false");
+      button.setAttribute("aria-pressed",key===tab || (key===intelHome&&isIntel(tab))?"true":"false");
       button.lastChild.textContent=number(key==="watch"?(summary.grades.WATCH||0):summary.counts[key]);
     }
     $("heading").textContent=tabs[tab][0];
@@ -168,8 +190,9 @@
     if (lastFilters===fingerprint) return;
     lastFilters=fingerprint;
     $("filters").replaceChildren();
-    for (const [key,list] of Object.entries(options(tab))) {
-      const select=el("select"), title=labels[key];
+    for (const [key,list] of Object.entries(options(tab)||{})) {
+      if (isIntel(tab)&&!list.length) continue;
+      const select=el("select"), title=isIntel(tab)&&key==="source"?"출처":labels[key];
       select.setAttribute("aria-label",title);
       select.add(new Option(title+" 전체",""));
       for (const v of list) select.add(new Option(val(key,v),v));
@@ -245,6 +268,13 @@
           change("paths",{},v);
         },"related"));
       }
+      if (key==="reference" && /^https:\/\/(snapshot\.(org|box)|github\.com|xangle\.io)\//.test(v)) {
+        const a=el("a","공개 원문 열기 ↗");
+        a.href=v;
+        a.target="_blank";
+        a.rel="noopener noreferrer";
+        dd.replaceChildren(a);
+      }
       if (key==="tx" && r.link && /^https:\/\//.test(r.link)) {
         const a=el("a","탐색기에서 거래 열기 ↗");
         a.href=r.link;
@@ -252,7 +282,7 @@
         a.rel="noopener noreferrer";
         dd.append(a);
       }
-      row.append(el("dt",labels[key]||key),dd);
+      row.append(el("dt",isIntel(tab)&&key==="source"?"출처":labels[key]||key),dd);
       dl.append(row);
     }
     const keys=new Set(["kst","chain","grade","track","kind","reason","path","tx",...Object.keys(r)]);
@@ -272,6 +302,12 @@
     $("detail").scrollTop=0;
   }
   const tableSpec = {
+    intel_watchlist_rank:["순위 · 점수","종목 · 마켓","지원 거래소","계약 · 체인","T3 우선 검사"],
+    intel_signals:["등급 · 시각 (KST)","심볼 · 출처","관측 유형","상태","판단 근거"],
+    snapshot_proposals:["등급 · 작성 (KST)","공간 기호","투표 상태","키워드","제안 · 공간"],
+    safe_pending:["등급 · 제출 (KST)","자산 · 수량","Safe · 체인","호출 · 수신자","판단 근거"],
+    exchange_diff:["등급 · 시각 (KST)","심볼","출처","변경 유형","이전 → 현재"],
+    intel_coverage:["관측 (KST)","출처","조회 항목","HTTP","판정 · 직전 자료"],
     reverse_scan:["순위 · 체인","토큰 · 계약","검사 상태 · 전송","수량 조건 · 정수 조합","감시 등록 · 시장 대조"],
     inventory:["체인 · 기준","토큰 · 컨트랙트","분류 · 보유 주소","시장 대조","판단 근거"],
     alerts: ["등급 · 시각 (KST)","체인 · 트랙","자산 · 수량","원화 가치","판단 근거"],
@@ -287,6 +323,17 @@
     const stamp=pair(badge("grade",r.grade),r.kst||"미확인");
     const amount=pair(str(r.symbol||r.asset),number(r.amount));
     switch(view.tab) {
+      case "intel_watchlist_rank": return [
+        pair("#"+r.rank,r.score+"점 · 교집합 "+r.base_score),pair(str(r.symbol),r.status+" · "+str(r.name)),
+        pair(r.venues),pair(compact(r.token),chain,true),pair(pill(val("priority",r.priority),r.priority?"good":""),r.reason)];
+      case "intel_signals": return [stamp,pair(str(r.symbol),r.source),pair(r.kind,"T4 · #"+r.run),pair(str(r.status)),pair(trim(r.reason,150))];
+      case "snapshot_proposals": return [stamp,pair(r.symbol,r.detail?.["프로젝트"]),pair(r.status),
+        pair((r.detail?.["키워드"]||[]).join(", ")),pair(trim(r.reason,140))];
+      case "safe_pending": return [stamp,amount,pair(compact(r.wallet),chain,true),
+        pair(r.kind,compact(r.recipient)),pair(r.reason,r.status+" · nonce "+str(r.detail?.nonce))];
+      case "exchange_diff": return [stamp,pair(str(r.symbol),r.status),pair(r.source),pair(r.kind),pair(trim(r.reason,140))];
+      case "intel_coverage": return [pair(r.kst),pair(r.source),pair(r.item||"전체 목록"),
+        pair(pill(r.code||"–",r.code===200?"good":r.code===404?"":"warn")),pair(r.status,r.previous||"첫 관측")];
       case "reverse_scan": return [
         pair("#"+r.rank,chain),pair(str(r.symbol),compact(r.token),true),
         pair(badge("status",r.status),unit(r.logs,"건")),
@@ -329,6 +376,8 @@
       const filtered=view.q||Object.keys(view.filters).length;
       empty.append(el("b",filtered?"검색 결과가 없습니다.":"아직 "+tabs[tab][0]+" 기록이 없습니다."));
       if (filtered) empty.append(el("p","검색어를 줄이거나 조건을 초기화하세요."),button("조건 초기화",()=>change(tab)));
+      else if(tab.startsWith("intel_")||["snapshot_proposals","safe_pending","exchange_diff"].includes(tab))
+        empty.append(el("p","첫 관측이거나 공개 응답이 제한되었을 수 있습니다."),button("T4 조회 범위 보기",()=>change("intel_coverage")));
       else if(tab!=="chains") empty.append(el("p","체인별 처리 블록과 조회 범위를 함께 확인하세요."),button("체인 상태 보기",()=>change("chains")));
       else empty.append(el("p","첫 스캔이 기록되면 체인별 상태가 표시됩니다."));
       $("rows").replaceChildren(empty);

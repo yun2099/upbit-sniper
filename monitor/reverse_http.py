@@ -12,7 +12,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from .config import pack, setting
+from .config import ALCHEMY_KEY_ENV, pack, setting
 from .providers import ALCHEMY, ALCHEMY_DOMAIN, ALCHEMY_PREFIX, RPC, UA
 
 class Paused(Exception):
@@ -47,7 +47,7 @@ class SlowHTTP:
         self.stats=Counter()
         self.connections={}
         self.disabled=set()
-        self.key=os.environ.get('ALCHEMY_API_KEY','')
+        self.key=os.environ.get(ALCHEMY_KEY_ENV,'')
         self.hook=None
         self.backoff=0
         self.previous=Counter()

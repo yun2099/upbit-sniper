@@ -70,7 +70,7 @@ class Pipeline(unittest.TestCase):
 
     def test_atomic_outbox_and_no_repeat(self):
         with patch.dict(os.environ,{'TELEGRAM_BOT_TOKEN':'mock','TELEGRAM_CHAT_ID':'7',
-                                    'DISCORD_WEBHOOK_URL':'https://discord.com/api/webhooks/0/fake'}):
+                                    'DISCORD_WEBHOOK_URL':'https://notifications.invalid/test'}):
             evt=dict(src=SOURCE,dst=USER,tx=word(55),ts=900,idx=1,asset='DEF',amount='50',
                      token=TOKEN,verified=True)
             db.add(self.conn,'eth','event',USER,'test')

@@ -153,3 +153,10 @@ progress{accent-color:var(--blue);width:100%;height:8px}
 #findings article{border-left:3px solid #4279c1;padding:1px 10px 0 14px}
 #findings strong{font-size:15px;color:#193a67}
 #findings p{font-size:14px;line-height:1.65;margin:5px 0 0;color:#425674;word-break:keep-all;overflow-wrap:anywhere}
+
+#intelTabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:12px 20px;background:#f5f8fc;border-bottom:1px solid var(--line)}
+#intelTabs button{background:transparent;color:#42536e;border-color:transparent;padding:8px 11px;font-size:14px}
+#intelTabs button:hover{border-color:#bcd5f9}
+#intelTabs button[aria-pressed=true]{background:#153462;color:white}
+#intelTabs small{margin-left:7px;opacity:.82;font-variant-numeric:tabular-nums}
+@media(max-width:700px){#intelTabs{padding:8px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}#intelTabs button{font-size:13px;padding:8px 2px}}

@@ -1,7 +1,7 @@
 """Read confirmed blocks; resolve complete evidence before committing the next cursor."""
 from collections import Counter, defaultdict
 from decimal import Decimal
-from . import ata, db, other
+from . import ata, bithumb, db, other
 from .chains import EVM
 from .config import CORE, EVM_ADDR, NA, ZERO, now, setting, units
 from .engine import DIRECT,FUNDS,Engine
@@ -85,7 +85,7 @@ def evm_events(rpc,eng,block,logs):
     rows,net=parse_logs(logs)
     txs={x['hash'].lower():x for x in block['transactions']}
     watched=set(eng.w)
-    active={a for a,roles in eng.w.items() if set(roles)&(DIRECT|{'relay'})}
+    active={a for a,roles in eng.w.items() if set(roles)&(DIRECT|{'relay',bithumb.EVENT,bithumb.WATCH})}
     token_only=set(eng.tokens)
     parts=defaultdict(list)
     # Discover potential recipients in transaction order, including same-block hops.
@@ -104,14 +104,18 @@ def evm_events(rpc,eng,block,logs):
     profile=set()
     candidates=set(active)|{a for a in possible if a not in watched and a not in {v[0] for v in token_only}}
     bridge_watch={v[0] for v in token_only}
+    # A top-up earlier in the same block changes the denominator for BT.
+    bt_events={a for a,roles in eng.w.items() if bithumb.EVENT in roles}
+    senders={a for x in txs.values() if (a:=(x.get('from') or '').lower()) in bt_events
+             and integer(x['value'])}
     for tx_index,(tx,x) in enumerate(txs.items()):
         a=(x.get('from') or '').lower()
         b=(x.get('to') or '').lower()
         val=integer(x['value'])
         simple=x.get('input','0x') in ('','0x','0x0')
-        if a in possible and b and (val or (not simple and (a in candidates or a in bridge_watch))):
+        if a in senders or (b in senders and val) or (a in possible and b and (val or (not simple and (a in candidates or a in bridge_watch)))):
             need_receipts.append(tx)
-            if val:
+            if val and a in possible:
                 profile.add(b)
             ordered.append(dict(ts=ts,tx=tx,idx=-1,tx_index=tx_index,src=a,dst=b,asset=EVM[c]['native'],
                                 token='',amount=units(val),native=True,simple=simple))
@@ -142,13 +146,27 @@ def evm_events(rpc,eng,block,logs):
     result=[]
     meta={}
     refunds=set()
+    native_balances={a:integer(rpc.call('eth_getBalance',[a,hex(n-1)])) for a in senders}
     for e in ordered:
         a,b,tx=e['src'],e['dst'],e['tx']
         e.update(prof.get(b,{}))
         e['router']=is_bridge(c,b)
         if e.get('native'):
             r=receipts[tx]
-            if integer(r['status'])!=1:
+            success=integer(r['status'])==1
+            if a in native_balances:
+                e['native_before']=units(native_balances[a])
+                price=r.get('effectiveGasPrice') or txs[tx].get('gasPrice') or 0
+                native_balances[a]-=integer(r.get('gasUsed',0))*integer(price)
+                # OP-style receipts charge a separate L1 data fee.
+                native_balances[a]-=integer(r.get('l1Fee') or 0)
+                if success:
+                    native_balances[a]-=integer(txs[tx]['value'])
+            if not success:
+                continue
+            if b in native_balances:
+                native_balances[b]+=integer(txs[tx]['value'])
+            if a not in possible or not b:
                 continue
             if not e['simple'] or e['router']:
                 bridge=parse_bridge(c,txs[tx],r,set(eng.m.networks))
@@ -182,6 +200,8 @@ def evm_events(rpc,eng,block,logs):
             if a in refunds or (gas and Decimal(gas['amount'])==Decimal('.12')):
                 e['origin']=prior_sender(rpc,a,token,e['raw'],n)
         eng.m.decorate(rpc.http,c,e)
+        if eng.roles(b) & {bithumb.EVENT,bithumb.WATCH} and e.get('verified'):
+            eng.m.check_identity(c,e)
         result.append(e)
     return result
 

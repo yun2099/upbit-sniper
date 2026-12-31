@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
+from monitor.config import ALCHEMY_KEY_ENV
 from monitor.oneshot import alchemy
 from monitor.oneshot.alchemy_ledger import AXFAKE, identify, check_amount
 from monitor.oneshot.followup_graph import gas_amount
@@ -32,7 +33,7 @@ class AlchemyChecks(unittest.TestCase):
         self.assertEqual(cli.page('eth',A)[1],'invalid_page')
 
     def test_http_error_redaction(self):
-        with tempfile.TemporaryDirectory()as td, patch.object(alchemy,'OUT',Path(td)), patch.dict(os.environ,{'ALCHEMY_API_KEY':'mock_credential_only'}):
+        with tempfile.TemporaryDirectory()as td, patch.object(alchemy,'OUT',Path(td)), patch.dict(os.environ,{ALCHEMY_KEY_ENV:'mock_credential_only'}):
             client=alchemy.Client()
             with patch.object(alchemy.http.client,'HTTPSConnection')as conn:
                 conn.return_value.request.side_effect=RuntimeError(client.key)

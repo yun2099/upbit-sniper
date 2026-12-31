@@ -8,6 +8,7 @@ from . import db
 from .config import NA, EVM_ADDR, now, fmt, labels
 
 FEEDS = {
+    'bithumb':('https://api.bithumb.com/v1/market/all?isDetails=true',300),
     'markets':('https://api.upbit.com/v1/market/all?isDetails=true',180),
     'wallet':('https://ccx.upbit.com/api/v1/status/wallet',300),
     'networks':('https://ccx.upbit.com/api/v1/status/network/wallet',600),
@@ -29,7 +30,7 @@ DEX = {'eth':'ethereum','arb':'arbitrum','op':'optimism','pol':'polygon','avax':
 def refresh(conn, http, force=False):
     errors = []
     for key, (url,ttl) in FEEDS.items():
-        if not force and db.get(conn,'feed:'+key,ttl=ttl):
+        if (not force or key=='bithumb') and db.get(conn,'feed:'+key,ttl=ttl):
             continue
         try:
             v = http.request(url)
@@ -37,10 +38,13 @@ def refresh(conn, http, force=False):
                 v = v['data']
             if key=='notice':
                 v = v['data']['notices']
-            required = {'markets':'market','wallet':'currency','tick':'trade_price',
+            required = {'bithumb':'market','markets':'market','wallet':'currency','tick':'trade_price',
                         'networks':'net_type','alpha':'chainId','notice':'title'}[key]
             if not isinstance(v,list) or not v or any(required not in x for x in v):
                 raise ValueError('empty feed')
+            if key=='bithumb' and not all(isinstance(x['market'],str) and
+                    re.fullmatch(r'[A-Za-z0-9]+-[A-Za-z0-9._+]+',x['market']) for x in v):
+                raise ValueError('invalid Bithumb market')
             with conn:
                 db.put(conn,'feed:'+key,v)
                 if key=='notice':
@@ -71,6 +75,7 @@ class Markets:
         from .chains import EVM
         def feed(k):
             return db.get(conn,'feed:'+k,[],ttl=max(FEEDS[k][1]*4,900))
+        self.bithumb = {r['market'].split('-')[-1].upper() for r in db.get(conn,'feed:bithumb',[],ttl=300)}
         self.markets = {r['market'].split('-')[-1] for r in feed('markets')}
         rows = feed('wallet')
         self.networks = {r['net_type']:r['network_name'] for r in feed('networks')}

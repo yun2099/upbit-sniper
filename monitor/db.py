@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
+from .intel_store import SCHEMA as INTEL_SCHEMA
 from .config import ROOT, PARENT, EVM_ADDR, now, canon, pack
 
 # The public distribution does not include the per-address transaction archives.
@@ -40,6 +41,11 @@ CREATE TABLE IF NOT EXISTS bridges(
  id TEXT PRIMARY KEY,ts INTEGER,chain TEXT,hop INTEGER,wallet TEXT,name TEXT,canonical INTEGER,
  destination TEXT,supported INTEGER,recipient TEXT,asset TEXT,amount TEXT,tx TEXT,link TEXT,
  path TEXT,grade TEXT,evidence TEXT);
+CREATE TABLE IF NOT EXISTS bithumb_tests(
+ chain TEXT,address TEXT,token TEXT,sender TEXT,ts INTEGER,tx TEXT,test TEXT,bulk TEXT,
+ PRIMARY KEY(chain,address,token,sender));
+CREATE TABLE IF NOT EXISTS bithumb_funding(
+ chain TEXT,src TEXT,dst TEXT,ts INTEGER,tx TEXT,PRIMARY KEY(chain,src,dst));
 CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY,ts INTEGER,v TEXT);
 CREATE TABLE IF NOT EXISTS blocks(chain TEXT,n INTEGER,hash TEXT,ts INTEGER,PRIMARY KEY(chain,n));
 CREATE TABLE IF NOT EXISTS balances(chain TEXT,address TEXT,token TEXT,raw TEXT,block INTEGER,
@@ -88,7 +94,7 @@ def connect(path=ROOT/'state.db', *, initialize=True):
     db.execute('PRAGMA busy_timeout=30000')
     if initialize:
         db.execute('PRAGMA journal_mode=WAL')
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + INTEL_SCHEMA)
     return db
 
 
@@ -164,6 +170,15 @@ def bootstrap(db):
             put(db,'initial_seeds',{'deposit':len(deposits),'event':len(events),'pool':len(pool)})
     with db:
         for c,role,a,source in EXTRA_SEEDS:
+            if c=='evm' and role=='bithumb_funder':
+                # Move only the former built-in seed. Keep user labels, history
+                # and the chain-specific first-payment records intact.
+                moved=db.execute("""UPDATE OR IGNORE wallets SET chain='evm',source=?
+                    WHERE chain='eth' AND address=? AND role=? AND source=?""",
+                    (source,a,role,'빗썸 B 최초 가스 공급원 · 2025-03-21'))
+                if moved.rowcount:
+                    db.execute("""UPDATE OR IGNORE seeds SET chain='evm'
+                        WHERE chain='eth' AND address=? AND role=?""",(a,role))
             seed(db,c,role,a,source)
         from .chains import EVM
         for c in EVM:

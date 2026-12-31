@@ -1,8 +1,10 @@
-# 업비트 온체인 모니터
+# 업비트·빗썸 온체인 모니터
 
-업비트 관련 주소의 가스 지급, 미상장 토큰 이동과 브리지 호출을 감시하는 읽기 전용 Python 패키지다. 개인키, 출금 권한, 업비트 계정이 필요 없다. 주소의 소유권, 이벤트 목적, 신규 거래지원 여부는 온체인만으로 확정할 수 없다.
+업비트와 빗썸 관련 주소의 가스 지급, 미상장 토큰 이동과 브리지 호출을 감시하는 읽기 전용 Python 패키지다. 개인키, 출금 권한, 업비트 계정이 필요 없다. 주소의 소유권, 이벤트 목적, 신규 거래지원 여부는 온체인만으로 확정할 수 없다.
 
 **처음 사용할 때** 프로젝트 루트에서 첫 터미널에 데몬을, 두 번째 터미널에 대시보드를 실행한다. 대시보드만 열면 저장된 결과가 보인다. [드라이런 결과](VALIDATION.md), [체인별 범위](CHAINS.md), [브리지 주소와 ABI 근거](BRIDGES.md)에서 현재 제한을 먼저 확인할 수 있다.
+
+T1은 이벤트·가스 지갑의 입금과 집금, T2는 출금 후 최대 6홉 이동·브리지·Solana ATA를 추적한다. BT는 빗썸 이벤트 지갑을 별도 판정한다. T3 역방향 검사와 T4 사전 인텔리전스 수집은 수동 실행한다. T4에서 검증한 계약의 T3 우선 편입 기준은 기본 55점이다.
 
 ## 설치와 실행
 
@@ -40,6 +42,43 @@ python3 -m monitor.check_seeds
 - 크론은 `cd /path/to/upbit-sniper && /절대경로/python3 -m monitor --once` 형식으로 설정한다. 종료값 0은 실행이 가능했다는 뜻이다. 일부 실패는 체인별 상태를 확인한다. 기준 목록이 준비되지 않거나 선택한 전 체인이 실패하면 1을 반환한다.
 - `monitor.check_seeds`는 메모리에서 원본 LIT·OPG 4개 거래 영수증의 송신자·계약·수량과 BSC Multicall3 연결을 재검증한다. 별도 실네트워크 요청이며 운영 경보를 만들지 않는다.
 
+### T4 · 사전 인텔리전스
+
+프로젝트 루트에서 필요할 때 실행한다. 데몬과 알림 큐에는 연결되지 않는다. 첫 번째와 두 번째 명령은 같은 모듈 구성을 사용한다. 세 번째는 거버넌스만 확인한다.
+
+```sh
+python3 -m monitor --intel-scan
+python3 -m monitor --intel-scan --modules circulation,governance,exchanges
+python3 -m monitor --intel-scan --modules governance
+python3 -m monitor --add-safe eth LDO 0x87D93d9B2C672bf9c9642d853a8682546a5012B5
+python3 -m monitor --export
+```
+
+`--add-safe <chain> <symbol> <address>`는 재단이 공개한 주소를 로컬 DB에 등록한다. 체인은 `eth,base,arb,op,pol,bsc,avax` 중 하나다. 공식 문서의 대소문자를 그대로 사용한다. 같은 체인·주소는 한 번만 등록한다. 거버넌스 실행 시 [Lido 위원회](https://docs.lido.fi/multisigs/committees/)와 [Balancer 재무 지갑](https://docs.balancer.fi/concepts/governance/multisig.html)의 [예시 8곳](safe_watchlist.example.json)을 불러온다. 소속 심볼은 Safe 구분용이다. 그 지갑에서 호출한 계약의 기호는 별도로 검증한다.
+
+| 선택 모듈 | 수집과 판정 |
+| --- | --- |
+| `exchanges` | 업비트 마켓·지갑·네트워크·외화 전용 종목, 빗썸, 코인원, Binance 현물·선물·Alpha, OKX, Bybit를 비교한다. 빗썸 네트워크별 수수료표, 공개 공지와 VerifyVASP·거래소 안내문도 기록한다. 수수료표, 공지, 입출금 상태를 구별한다. |
+| `circulation` | 거래소 기준 목록을 갱신하고 CoinGecko의 계약·이름, CoinPaprika와 DeFiLlama의 공개 메타데이터로 프로젝트를 찾는다. `circulation.<도메인>`, `/circulation`, `/api/circulating-supply`, `/api/supply`를 비교한다. 404 뒤 유통량 형식의 200 응답이 와야 개통으로 분류한다. 일반 HTML은 제외한다. 쟁글 프로필의 제목과 문서 링크, 공개 공시 링크도 비교한다. |
+| `governance` | 현재 업비트 제외 목록을 갱신한다. [Snapshot](https://hub.snapshot.org/graphql) 제안 최대 10,000개와 [Safe](https://docs.safe.global/core-api/transaction-service-overview)의 미실행 제안 최대 400개씩을 검사한다. 이미 사용한 nonce는 제외한다. 최대 10건씩의 과거 실행 표본은 디코더 검증에만 쓴다. |
+
+`monitor/.env`에서 선택 설정을 바꿀 수 있다. 새 설정을 적용하려면 수동 명령을 다시 실행한다.
+
+| 이름 | 기본값 | 적용 |
+| --- | ---: | --- |
+| `INTEL_RPS` | 1 | 호스트별 초당 0.05~3회. 개별 서비스의 더 느린 속도가 우선한다. |
+| `INTEL_DAYS` | 30 | Snapshot 작성일 기준 14~30일 |
+| `INTEL_WATCH_SIZE` | 120 | 후보 풀 100~150종. 대상이 부족하면 확인된 종목만 수록한다. |
+| `INTEL_GECKO_LIMIT` | 10 | 한 회차에 상세 정보가 추가로 필요한 코인 수 상한. 홈페이지 메타데이터는 최대 7일 재사용한다. |
+| `GITHUB_TOKEN` | 미설정 | 선택 사항이다. 공개 저장소 읽기 전용으로 제한하고 로컬 환경에만 저장한다. GitHub 공식 REST 호스트에만 인증 헤더로 보낸다. |
+| `INTEL_GITHUB_LIMIT` | 48 또는 240 | 무키 48회, 키 설정 시 240회까지. 14일 내 기본 브랜치 커밋 최대 100건, 릴리스 최대 50건, 최신 2개와 관련 커밋의 변경 경로를 확인한다. |
+
+- 첫 유효 관측은 기준선으로 저장한다. 기존 업비트·Alpha 캐시가 있으면 수집 시각을 표시하고 첫 비교에 사용한다. 차단, 비정상 응답, 잘린 목록이 직전 유효 기준을 대체하지 않도록 한다. 403이나 봇 차단은 우회하지 않는다. 429와 일시적인 서버 오류에 지수 백오프를 적용하고 긴 `Retry-After`가 오면 해당 호스트를 이번 조사에서 중단한다. 요청 본문이나 인증 헤더를 감사 로그에 쓰지 않는다.
+- 교집합 기본점은 빗썸 22, 코인원 18, Binance 현물 14, 선물 12, OKX 10, Bybit 10, 활성 Alpha 8, 업비트 외화 전용 15다. 종목별로 같은 출처의 가산점은 가장 큰 값만 더한다. 국내 신규 거래지원 12, 유통량 개통 15, 쟁글 변경 10, GitHub 8, 프로젝트가 연결된 Snapshot 10~25, 계약이 일치하는 Safe 15~30이다. 동명 종목이 있을 수 있어 순위는 조사 순서로 해석한다.
+- Safe의 `transfer`와 `approve`를 분리하고 `multiSend` 안의 호출을 재귀 해석한다. 잔액·총공급량·기호·서명을 확인한 이체에서 10,000 배수, 공급량 0.01% 이상 또는 3만 달러 이상을 선별한다. 실제 실행이나 목적지는 추가 확인이 필요하다. Snapshot의 `HIGH`와 `WATCH`는 키워드 분류다. 원문에 나온 국가명, 보상 등급, 위원회 투표 단위가 거래지원과 무관할 수 있다.
+- 교집합을 산출하는 회차에서 전 마켓 미상장, 기본 55점 이상, T3 지원 체인에서 기호·소수점·총공급량 확인 및 제외 기준을 통과한 계약만 우선 목록에 올린다. `INTEL_MIN_SCORE`를 낮추면 다음 `--intel-scan`에서 재검증한 뒤 적용한다. 높이면 기존 우선 목록을 읽을 때도 적용한다. 새 `--reverse-scan`은 최근 7일 안의 DB 목록을 읽고 기존 시장성·신원 검증 후 우선 선정한다. `--resume`은 저장된 계획을 유지한다. T4 점수만으로 T1~T3 경보가 발생하지 않는다.
+- `state.db`의 `intel_runs`, `intel_snapshots`, `intel_audit`, `intel_signals`, `intel_watchlist_rank`, `safe_watchlist`에 회차별로 저장한다. `--intel-scan`은 `exports/intel_priority_tokens.json`을 갱신한다. `--export`는 `exports/index.html`과 `intel_signals.csv`, `intel_watchlist_rank.csv`, `safe_pending.csv`, `exchange_diff.csv`, `snapshot_proposals.csv`, `intel_coverage.csv`를 생성한다. 대시보드 주소에 `#t4`를 붙여 순위로 바로 이동할 수 있다. 관측 기록 탭은 누적 이력이고 개별 탭은 해당 모듈의 최근 완료 회차다.
+
 ### T3 · 가스비 지급 전 정수 입금 찾기
 
 역방향 검사는 **수동 전용**이다. `--daemon`과 `--once`는 T3의 과거 로그를 요청하지 않는다. 두 명령은 이미 등록한 주소의 후속 가스 지급과 집금만 감시한다.
@@ -60,13 +99,15 @@ python3 -m monitor --export
 | `REVERSE_MAX_CU` | 100000 | 프로세스 1회당 Alchemy 추정 상한이다. 실패와 재시도도 차감하며 다음 요청이 한도를 넘으면 저장 후 멈춘다. 재개하면 회차별 한도는 새로 적용되고 화면의 합계는 누적된다. |
 | `MIN_REVERSE_USD` | 30000 | 본물량 한 건의 최소 달러 가치다. 테스트 수량은 합산하지 않는다. |
 
-1. Ethereum, BSC, Base, Arbitrum, Optimism, Polygon의 Binance Alpha와 `labels.json`의 `reverse` 목록을 합친다. 수동 항목은 `chain`, `token`, `symbol`과 선택 항목 `name`을 둔 객체다. 체인은 `eth/bsc/base/arb/op/pol`, 계약·지갑은 소문자 0x 주소를 사용한다. `clusters`는 송신 주소별 배포 그룹명, `official`은 `체인:계약`별 공식 송신자 배열, `collectors`는 체인별 추가 집금 주소 배열이다. 확인한 주소만 넣는다.
-2. 업비트 마켓, 지갑과 네트워크 상태, 최근 공지 및 누적 공지, 거래 종료 기호 목록, 오프라인·래핑·차단 계약을 대조한다. 과거 일부 마켓 종료나 동명 기호도 보수적으로 제외한다. 온체인 기호·이름과 계약별 DEX 정보를 대조해 가격·유동성·24시간 거래량이 양수인 계약을 유동성 × 거래량 순으로 선정한다. 수동 추가도 같은 조건을 거친다.
+1. Ethereum, BSC, Base, Arbitrum, Optimism, Polygon의 Binance Alpha, T4 우선 계약과 `labels.json`의 `reverse` 목록을 합친다. 수동 항목은 `chain`, `token`, `symbol`과 선택 항목 `name`을 둔 객체다. 체인은 `eth/bsc/base/arb/op/pol`, 계약·지갑은 소문자 0x 주소를 사용한다. `clusters`는 송신 주소별 배포 그룹명, `official`은 `체인:계약`별 공식 송신자 배열, `collectors`는 체인별 추가 집금 주소 배열이다. 확인한 주소만 넣는다.
+2. 업비트 마켓, 지갑과 네트워크 상태, 최근 공지 및 누적 공지, 거래 종료 기호 목록, 오프라인·래핑·차단 계약을 대조한다. 과거 일부 마켓 종료나 동명 기호도 보수적으로 제외한다. 온체인 기호·이름과 계약별 DEX 정보를 대조해 가격·유동성·24시간 거래량이 양수인 계약을 T4 점수, 유동성 × 거래량 순으로 선정한다. 수동 추가도 같은 조건을 거친다.
 3. SQD Portal부터 조회하고 장애 시 공개 RPC의 `eth_getLogs` 또는 [Alchemy Transfers API](https://www.alchemy.com/docs/data/transfers-api/transfers-endpoints/alchemy-get-asset-transfers)를 사용한다. Alchemy는 요청당 120 CU로 추정한다. 429·529·시간 초과 시 5, 15, 45, 90초 순으로 대기하며 더 긴 Retry-After를 우선한다. 영구 차단 호스트는 해당 회차에서 제외한다. 로그에 키, 전체 요청 주소, 원문 오류를 남기지 않는다.
 4. 수신자와 송신자 또는 배포 그룹이 같은 두 거래에서 1~1,000개 테스트 후 본물량과의 합이 정확히 10,000의 양의 배수인지 최소 단위 정수로 검사한다. 이전 실행에서 수집한 테스트도 30일 이내면 합산한다. 첫 실행에서는 시간창 밖 과거 이력이 비어 있다. 테스트·본물량의 영수증과 전후 블록 잔액 순변동, 공급량, 수신 EOA의 코드와 nonce 5 이하, 등록 배포자·멀티시그·송신 전 10만 달러 이상 보유·공급량 0.01% 이상 전송 중 한 가지를 요구한다.
 5. `reverse_watch`에 저장하고 WATCH 또는 HIGH로 표시한다. 이후 일반 스캔에서 등록된 가스 송금원·핫월렛의 초소액 송금 또는 본인 발신이 확인된 동일 토큰의 업비트 집금이 관측되면 한 번만 CRITICAL로 승격한다. 이는 등록 주소와의 온체인 연결을 의미한다. 실소유자나 거래지원 결정은 별도 확인이 필요하다.
 
 ### Solana ATA · 수수료와 렌트 부담자 대조
+
+기존 Solana 운영 시드 5곳에 USDGO·POPCAT 집금처 4곳(`hot`), 공동 서명 수수료 지급원 3곳(`gas`), 중계자 1곳(`observe`)을 추가했다. [주소와 근거 거래](../reports/new_seeds_added_20261231.csv)를 참고한다. Ethereum의 신규 집금처는 `collector`로 등록해 기존 출금 풀 39곳을 유지한다.
 
 일반 Solana 확정 블록 검사에 자동 적용된다. 시드별 최근 확정 서명을 별도로 점검하려면 다음 명령을 사용한다. 이 표본 점검은 일반 블록 커서를 이동하지 않는다.
 
@@ -78,7 +119,7 @@ python3 -m monitor --export
 - 외부 명령과 CPI의 ATA 생성, SPL Token·Token-2022의 계정 초기화를 거래와 토큰 계정별로 합친다. [첫 서명자](https://solana.com/docs/core/transactions/transaction-structure), [계정 생성 비용 부담자](https://solana.com/docs/tokens/basics/create-token-account), 소유자와 생성 전후 상태를 대조한다. 기존 계정 재요청과 제3자 비용 부담은 구별해 IGNORED로 남긴다. 증거가 부족하면 미확인으로 보류한다. SPL 초기화만 있는 경우 표준 ATA 여부도 따로 표시한다.
 - 운영 지갑 본인이 비용을 부담한 신규 미상장 민트 계정은 HIGH다. Alpha 등록과 유동성 1만 달러, 24시간 거래량 1천 달러 이상을 함께 확인하면 CRITICAL이다. 운영 지갑에서 0.002~0.5 SOL을 받은 저활동 계정은 본인 서명과 해당 민트 계정의 수령·이동이 모두 확인돼야 HIGH다. 잔액이 0이면 후속 이동을 기다린다.
 - 확정 민트 상태의 프로그램·소수 자릿수·공급량을 확인하고 동일 Solana 민트의 DEX 가격과 업비트 KRW-USDT를 사용한다. 명칭 충돌 또는 가격 미확인 시 원화 가치는 미확인이다. 서명·비용 대조만으로 모든 스팸의 의도를 판별할 수는 없다.
-- `monitor/exports/index.html`에서 트랙 **T3**, 유형 **Solana ATA**를 선택할 수 있다. **T3 검사** 탭에서는 경보가 없는 계약도 심볼·주소·이름으로 검색하고 상태와 Alpha 여부로 필터링할 수 있다. 제외 탭은 신규 계정과 중복 요청을 구분한다. `reverse_scan`은 최신 조사 계약과 검사 건수, `reverse_watch`는 누적 등록과 승격 상태, `solana_ata`는 계정별 생성 근거를 담는다. 세 파일 모두 CSV와 JSON을 제공한다.
+- `monitor/exports/index.html`에서 트랙 **T2**, 유형 **Solana ATA**를 선택할 수 있다. **T3 검사** 탭에서는 경보가 없는 계약도 심볼·주소·이름으로 검색하고 상태와 Alpha 여부로 필터링할 수 있다. 제외 탭은 신규 계정과 중복 요청을 구분한다. `reverse_scan`은 최신 조사 계약과 검사 건수, `reverse_watch`는 누적 등록과 승격 상태, `solana_ata`는 계정별 생성 근거를 담는다. 세 파일 모두 CSV와 JSON을 제공한다.
 
 ### 감시 주소 추가
 
@@ -86,7 +127,7 @@ python3 -m monitor --export
 python3 -m monitor --add-seed eth event 0x5bfa17cdc3d298f5d10c05a17b22c96b2c342220
 ```
 
-위 명령은 기존 시드를 사용한 중복 없는 예시다. 형식은 `--add-seed 체인 역할 주소`다. 체인은 `eth`, `arb`, `base`, `bsc`, `op`, `pol`, `avax`, `linea`, `world`, `kaia`, `solana`, `tron`, `xrp` 등의 내부 키 또는 공식 코드다. `evm`은 EVM 공통 풀이다. EVM은 소문자로 통일하고 비EVM은 대소문자를 보존한다. 역할은 `event`, `deposit`, `observe`, `gas`, `hot`, `cold`, `main`, `recovery` 중에서 고른다. 자동 발굴한 가스 수신·릴레이 주소는 다른 EVM에서도 대조하며 타 체인 동일 주소만으로는 귀속을 확정하지 않는다.
+위 명령은 기존 시드를 사용한 중복 없는 예시다. 형식은 `--add-seed 체인 역할 주소`다. 체인은 `eth`, `arb`, `base`, `bsc`, `op`, `pol`, `avax`, `linea`, `world`, `kaia`, `solana`, `tron`, `xrp` 등의 내부 키 또는 공식 코드다. `evm`은 EVM 공통 풀이다. EVM은 소문자로 통일하고 비EVM은 대소문자를 보존한다. 역할은 `event`, `deposit`, `observe`, `gas`, `hot`, `cold`, `main`, `recovery`, `collector` 중에서 고른다. EVM에서는 `bithumb_event`, `bithumb_funder`도 지정할 수 있다. 자동 발굴한 가스 수신·릴레이 주소는 다른 EVM에서도 대조하며 타 체인 동일 주소만으로는 귀속을 확정하지 않는다.
 
 ## 설정과 알림
 
@@ -100,7 +141,7 @@ chmod 600 monitor/.env
 | 설정 | 용도 |
 |---|---|
 | `ETH_RPC_URL`, `BSC_RPC_URL` 등 | 체인 키를 대문자로 써서 지정한다. 쉼표로 HTTPS 주소를 나열할 수 있다. EVM에서는 체인 ID부터 대조한다. |
-| `ALCHEMY_API_KEY` | 지원 네트워크의 전용 RPC 및 [Alchemy 토큰 보유 목록](https://www.alchemy.com/docs/reference/alchemy-gettokenbalances)을 우선한다. |
+| [Alchemy 키 설정](.env.example#L6) | 지원 네트워크의 전용 RPC 및 [Alchemy 토큰 보유 목록](https://www.alchemy.com/docs/reference/alchemy-gettokenbalances)을 우선한다. |
 | `ETHERSCAN_API_KEY`, `BSCSCAN_API_KEY` | [Etherscan V2 보유 목록](https://docs.etherscan.io/api-reference/endpoint/addresstokenbalance)과 [로그 대체 조회](https://docs.etherscan.io/api-reference/endpoint/getlogs-topics)에 사용한다. BSC는 BSCSCAN 변수의 V2 호환 키를 우선한다. 체인별 요금제와 키 권한에 따라 제한된다. |
 | `HELIUS_API_KEY`, `TRON_ARCHIVE_RPC_URL` | Solana 전용 RPC와 Tron 과거 블록을 지원하는 JSON-RPC를 지정한다. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | 둘 다 지정하면 [텔레그램 봇](https://core.telegram.org/bots/api#sendmessage)이 새 경보를 발송한다. 수신자가 봇 대화를 시작하거나 채널 쓰기 권한을 부여해야 한다. |
@@ -158,3 +199,27 @@ tail -f monitor/daemon.log
 ps -p "$(cat monitor/daemon.pid)" -o pid,command
 kill -TERM "$(cat monitor/daemon.pid)"
 ```
+
+## BT · 빗썸 이벤트 지갑
+
+`python3 -m monitor --daemon --chains eth,base,bsc,arb,op,pol,hyperevm`으로 원하는 체인을 지정한다. 일회성 조회는 `--once`로 실행한다. EVM 공통 B(`0x46e21fa3…`)와 Base(`0xfe1b5c71…`)·BSC(`0x700e61dd…`) 전용 지갑을 감시한다. 공급원 `0x4c18e3a2…`는 모든 EVM에서, `0xef317e43…`는 Ethereum에서만 감시한다. 공급 이력과 교체 후보는 체인별로 분리한다.
+
+### 토큰 입금
+
+빗썸 [공식 마켓](https://api.bithumb.com/v1/market/all?isDetails=true) 캐시는 300초간 사용한다. 유효한 목록이 없으면 토큰 경보를 보류하고 업비트 상장 여부는 참고용으로 기록한다. 블록 전후 수신 잔액 증가, 소수점, 공급량을 검증한다. 기상장 심볼, 다중 더스트 배포, 사칭, 피싱, 단순 잔액 스냅샷은 제외한다.
+
+- **HIGH** — 선행 테스트가 없을 때 1~5,000개는 테스트 입금, 10,000개 이상은 단발 대량 입금으로 구분한다. 그 사이의 수량은 경로만 기록한다.
+- **CRITICAL** — 같은 체인·계약·수신처에 같은 송신처 또는 지정 `clusters` 그룹이 30일 안에 다른 거래로 추가 입금해 합계가 10,000개 이상에 도달한 경우다. XTER 형태의 1,008개와 3,998,992개는 미상장 가정에서 이 순서로 승격된다.
+
+### 네이티브 송금
+
+| 체인 | 최초 공급 WATCH 범위 | 교체 HIGH 직전 잔액 하한 |
+| --- | --- | --- |
+| Ethereum | 0.05~1 ETH | 0.01 ETH |
+| ETH를 사용하는 L2 (Base·Arbitrum·Optimism·Linea·World Chain·ZKsync 등) | 0.001~1 ETH | 0.0005 ETH |
+| BSC | 0.005~2 BNB | 0.005 BNB |
+| 기타 EVM | 0.01~50 네이티브 | 0.01 네이티브 |
+
+금액 경계는 모두 포함한다. 공급원별·수신자별 첫 관측 양수 송금이 범위 안이면 WATCH다. 이벤트 지갑이 잔액 하한을 충족하고 직전 잔액의 80% 이상을 보내면 HIGH다. 두 규칙 모두 거래소·계약·라우터를 제외하고 저활동 EOA로 직접 보낸 경우에 적용한다. 수신자는 `bithumb_watch`로 등록하며 운영 지갑 귀속은 추가 검증한다.
+
+직전 잔액은 이전 블록 잔액에 같은 블록의 선행 직접 입출금과 송신 수수료를 반영한다. 내부 호출에 의한 잔액 변화는 미확인이다. 최초 송금은 모니터가 관측한 기간 기준이다.

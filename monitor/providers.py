@@ -7,7 +7,7 @@ import random
 import threading
 import time
 from urllib.parse import urlsplit, urlencode, urljoin
-from .config import pack, setting
+from .config import ALCHEMY_KEY_ENV, api_key_name, pack, setting
 
 
 SITES = {'eth':'eth.blockscout.com','base':'base.blockscout.com','op':'optimism.blockscout.com',
@@ -167,7 +167,7 @@ class RPC:
         self.c = c
         self.http = http
         self.spec = EVM[c]
-        key = os.getenv('ALCHEMY_API_KEY')
+        key = os.getenv(ALCHEMY_KEY_ENV)
         custom = os.getenv(c.upper()+'_RPC_URL','')
         self.urls = [u.strip() for u in custom.split(',') if u.strip()]
         if key and c in ALCHEMY:
@@ -261,7 +261,7 @@ class RPC:
                 return [l for r in receipts for l in r['logs'] if (l.get('topics') or [''])[0]==topic]
             except RuntimeError:
                 # Etherscan V2 includes BSC on eligible plans. Reject truncation.
-                key = (os.getenv('BSCSCAN_API_KEY') if self.c=='bsc' else '') or os.getenv('ETHERSCAN_API_KEY')
+                key = (os.getenv(api_key_name('bscscan')) if self.c=='bsc' else '') or os.getenv(api_key_name('etherscan'))
                 if not key:
                     raise
                 query = urlencode(dict(module='logs',action='getLogs',chainid=self.spec['id'],
@@ -276,7 +276,7 @@ def token_page(http,c,address,page):
     """Inventory hint only. All nonzero amounts must be re-read by RPC."""
     from .chains import EVM
     cid = EVM[c]['id']
-    key = (os.getenv('BSCSCAN_API_KEY') if c=='bsc' else '') or os.getenv('ETHERSCAN_API_KEY')
+    key = (os.getenv(api_key_name('bscscan')) if c=='bsc' else '') or os.getenv(api_key_name('etherscan'))
     if key and not page.get('provider','').startswith(('route','block')):
         q = urlencode(dict(module='account',action='addresstokenbalance',chainid=cid,address=address,
                            page=page.get('page',1),offset=100,apikey=key))
@@ -287,7 +287,7 @@ def token_page(http,c,address,page):
                     {'page':page.get('page',1)+1,'provider':'etherscan'} if len(v['result'])>=100 else {})
         except (RuntimeError,KeyError):
             pass
-    if os.getenv('ALCHEMY_API_KEY') and c in ALCHEMY and page.get('provider','alchemy')=='alchemy':
+    if os.getenv(ALCHEMY_KEY_ENV) and c in ALCHEMY and page.get('provider','alchemy')=='alchemy':
         try:
             rpc=RPC(c,http)
             payload=[address,'erc20']

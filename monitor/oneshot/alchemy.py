@@ -1,7 +1,7 @@
 """One-shot Token API adapter. Never serialize credentials, URLs, exceptions or page cursors."""
 import http.client, json, os, re, threading, time, sys, csv, collections, sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from ..config import ROOT, PARENT, EVM_ADDR, kst, pack, load_env, CORE, now, NA
+from ..config import ALCHEMY_KEY_ENV, ROOT, PARENT, EVM_ADDR, kst, pack, load_env, CORE, now, NA
 from ..chains import EVM
 from ..providers import ALCHEMY, RPC, Bucket
 from .. import db
@@ -21,10 +21,10 @@ def read(name,folder=OUT):
 
 class Client:
     def __init__(self):
-        self.key=os.environ.pop('ALCHEMY_API_KEY','')
+        self.key=os.environ.pop(ALCHEMY_KEY_ENV,'')
         if not self.key:
             load_env()
-            self.key=os.environ.pop('ALCHEMY_API_KEY','')
+            self.key=os.environ.pop(ALCHEMY_KEY_ENV,'')
         if not re.fullmatch(r'[a-zA-Z0-9_-]{6,256}',self.key):raise RuntimeError('configuration')
         self.conn=threading.local()
         self.rate=Bucket(13.2)

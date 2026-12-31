@@ -1,7 +1,7 @@
 """Validate read-only inputs, snapshot references and secret hygiene before publishing."""
 from .alchemy_report import *
 from ..providers import ALCHEMY_ROUTE
-from ..config import load_env
+from ..config import ALCHEMY_KEY_ENV, load_env
 from urllib.parse import quote
 import hashlib
 def validate_inputs():
@@ -10,7 +10,7 @@ def validate_inputs():
         assert hashlib.sha256((PARENT/path).read_bytes()).hexdigest()==sig
 def verify_secret(files):
     load_env()
-    key=os.environ.pop('ALCHEMY_API_KEY','')
+    key=os.environ.pop(ALCHEMY_KEY_ENV,'')
     if not key:raise RuntimeError('configuration required')
     needles={key.encode(),quote(key,safe='').encode(),ALCHEMY_ROUTE.encode()}
     for f in files:

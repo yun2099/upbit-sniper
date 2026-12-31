@@ -80,7 +80,7 @@ def bounds(rpc,stamp,hours):
         raise Unavailable('기준 블록 지연')
     return dict(lo=lo,hi=hi,ts=t,hash=hh,since=stamp-hours*3600)
 
-def shortlist(m):
+def shortlist(m,priority=()):
     wanted={k:dict(v,manual=False) for k,v in m.alpha.items() if k[0] in DATASETS}
     for r in m.custom.get('reverse',[]):
         c=r['chain']
@@ -89,6 +89,13 @@ def shortlist(m):
             raise ValueError('수동 관찰 계약 형식')
         item=wanted.setdefault((c,t),dict(r))
         item['manual']=True
+    for row in priority:
+        c,t=row['chain'],row['token'].lower()
+        if c not in DATASETS or not EVM_ADDR.fullmatch(t):
+            continue
+        item=wanted.setdefault((c,t),dict(row,manual=False))
+        if row['symbol'].upper()==item.get('symbol','').upper():
+            item['intel_score']=row['score']
     for (c,t),r in wanted.items():
         sym=r.get('symbol','')
         if t!=ZERO and not signals.exclude(m,c,t,sym,r.get('name') or ''):
@@ -118,9 +125,9 @@ def prices(http,c,tokens):
         part(tt)
     return out
 
-def plan(http,m,rpcs,started,hours,limit):
+def plan(http,m,rpcs,started,hours,limit,priority=()):
     groups=defaultdict(dict)
-    for c,t,r in shortlist(m):
+    for c,t,r in shortlist(m,priority):
         groups[c][t]=r
     available=[]
     windows={}
@@ -144,7 +151,7 @@ def plan(http,m,rpcs,started,hours,limit):
                     or signals.exclude(m,c,t,symbol,data['name'])):
                 rejected['contract']+=1
                 continue
-            item=dict(data,chain=c,token=t,manual=r['manual'],alpha='등록' if (c,t) in m.alpha else '미등록',**q)
+            item=dict(data,chain=c,token=t,manual=r['manual'],intel_score=r.get('intel_score',0),alpha='등록' if (c,t) in m.alpha else '미등록',**q)
             m.check_identity(c,item)
             if item.get('identity_diff'):
                 rejected['identity']+=1
@@ -152,8 +159,8 @@ def plan(http,m,rpcs,started,hours,limit):
             item['name']=markets.clean(item['name'])
             available.append(item)
         print('선별',c,len(candidates),'개 · DEX 양수',len(priced),'개',flush=True)
-    # Manual entries compete on the same measured criteria; ties break deterministically.
-    available.sort(key=lambda x:(-D(x['liquidity'])*D(x['volume']),not x['manual'],x['chain'],x['token']))
+    # Priority applies only after the same market, contract and identity gates.
+    available.sort(key=lambda x:(-x['intel_score'],-D(x['liquidity'])*D(x['volume']),not x['manual'],x['chain'],x['token']))
     return dict(windows=windows,eligible=len(available),considered=sum(map(len,groups.values())),
                 rejected=dict(rejected),tokens=available[:limit])
 

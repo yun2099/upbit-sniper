@@ -1,12 +1,14 @@
 # upbit-sniper
 
-업비트 관련 공개 지갑의 가스비 지급, 토큰 입출금, 브리지 호출과 토큰 계정 개설을 추적하는 멀티체인 온체인 관측 도구입니다. 확정 거래와 검증 근거를 로컬 SQLite에 저장합니다. 지갑 개인키나 거래소 계정 없이 실행할 수 있습니다.
+업비트와 빗썸 관련 공개 지갑의 가스비 지급, 토큰 입출금, 브리지 호출과 토큰 계정 개설을 추적하는 멀티체인 관측 도구입니다. 확정 거래와 검증 근거를 로컬 SQLite에 저장합니다. 지갑 개인키나 거래소 계정 없이 실행할 수 있습니다.
 
 | 탐지 경로 | 관측 내용 |
 | --- | --- |
 | **Track 1 · 이벤트 지갑** | 기존 이벤트 시드와 입금 풀에서 초소액 가스비 지급 후 미상장 토큰 집금(Sweep), 소액 테스트와 본물량의 정수 합계를 찾습니다. XRP Ledger에서는 `TrustSet`과 동일 `DestinationTag`의 입금을 추적합니다. |
 | **Track 2 · 출금과 릴레이** | 핫월렛 출금부터 저활동 주소를 최대 6홉 추적합니다. 토큰 분산·집결과 KDA형 크로스체인 브리지 호출을 기록하고, `0.12 ETH` 오입금 반환 조건이 확인된 경로를 제외합니다. Solana에서는 SPL Token과 Token-2022의 ATA 생성 시 `feePayer` 서명과 렌트 부담자를 대조합니다. |
 | **Track 3 · 역방향 검사** | 수동 실행한 저속 스캐너가 토큰 전송에서 소액 테스트와 정수 합계를 찾습니다. 검증을 통과한 수신자를 `reverse_watch`에 등록한 뒤 일반 스캔에서 업비트 가스비 지급 또는 같은 토큰의 집금이 확인되면 `CRITICAL`로 승격합니다. |
+| **Track 4 · 사전 인텔리전스** | 수동으로 거래소 교집합, 유통량 API, 쟁글·GitHub, Snapshot 제안과 Safe 서명 대기를 대조합니다. T3 우선 편입 기준은 검증을 통과한 계약 중 기본 55점 이상입니다. `INTEL_MIN_SCORE`로 바꿀 수 있습니다. |
+| **BT · 빗썸 이벤트 지갑** | 빗썸 공식 마켓과 대조해 EVM 공통 B와 Base·BSC 전용 지갑의 1~5,000개 테스트, 30일 내 합산 10,000개 이상, 선행 테스트 없는 10,000개 이상 단발 입금을 감시합니다. 모든 EVM 체인에서 운영 지갑 교체와 최초 가스 지급을 관찰합니다. |
 
 ## 빠른 시작
 
@@ -33,6 +35,19 @@ python3 -m monitor --daemon --chains eth,bsc,base,arb,op,pol,avax,world,linea,ka
 ```
 
 첫 실행은 체인별 확정 대기 구간을 제외한 최신 블록부터 시작합니다. 중지하려면 Ctrl+C를 누르세요. 재시작하면 저장된 커서 다음 블록부터 이어갑니다. 같은 DB에서 `--once`와 `--daemon`을 동시에 실행할 수 없습니다.
+
+빗썸 교체 감시는 선택한 EVM 체인에서 작동합니다. 전체 기본 범위를 사용하려면 `--chains` 옵션을 생략하세요. [체인별 가스 지급액과 교체 기준](monitor/README.md#bt--빗썸-이벤트-지갑)을 확인할 수 있습니다.
+
+업비트 Solana에는 USDGO·POPCAT 집금처 4곳, 공동 서명 수수료 지급원 3곳, 관찰용 중계자 1곳을 추가했습니다. [시드별 근거 거래](reports/new_seeds_added_20261231.csv)와 [온체인 조사 보고서](reports/upbit_bithumb_action_report_20261231.md)는 조사 당시의 기록입니다. HTML, DB, 실행 중 생성되는 내보내기 파일은 로컬에만 보관합니다.
+
+### 수동 사전 인텔리전스
+
+```sh
+python3 -m monitor --intel-scan
+python3 -m monitor --export
+```
+
+[상세 설명](monitor/README.md)에서 모듈 선택, Safe 등록과 점수 기준을 확인하세요. 공개 API 접근이 제한되면 미확인 항목으로 남습니다.
 
 ### 수동 역방향 검사와 Solana 표본 검사
 
@@ -61,7 +76,7 @@ python3 -m monitor --export
 ## 설정과 데이터
 
 - **공개망 기본 모드**에서는 공개 RPC와 SQD, 업비트 공개 데이터, Binance Alpha, DexScreener를 사용합니다. 제공자별 속도 제한과 과거 데이터 지원 범위가 다릅니다. 체인 상태와 미처리 블록을 함께 확인하세요.
-- **선택 연결**은 `monitor/.env`에 한 줄씩 `이름=값` 형식으로 입력합니다. `ALCHEMY_API_KEY`는 지원 체인 RPC와 보유 잔액·전송 이력 조회용입니다. Telegram에는 `TELEGRAM_BOT_TOKEN`과 `TELEGRAM_CHAT_ID`가 함께 필요하고 Discord에는 `DISCORD_WEBHOOK_URL`을 사용합니다. 알림을 설정하면 경보 내용이 해당 외부 채널로 전달됩니다.
+- **선택 연결**은 `monitor/.env`에 한 줄씩 `이름=값` 형식으로 입력합니다. [Alchemy 키 설정](monitor/.env.example#L6)은 지원 체인 RPC와 보유 잔액·전송 이력 조회용입니다. Telegram에는 `TELEGRAM_BOT_TOKEN`과 `TELEGRAM_CHAT_ID`가 함께 필요하고 Discord에는 `DISCORD_WEBHOOK_URL`을 사용합니다. 알림을 설정하면 경보 내용이 해당 외부 채널로 전달됩니다.
 - **수동 검사 한도**는 `REVERSE_RPS` 0.8, `REVERSE_MAX_TOKENS` 100, `REVERSE_MAX_CU` 100,000, `MIN_REVERSE_USD` 30,000이 기본값입니다. CU는 추정치입니다. 재개 시 이번 프로세스의 사용 한도와 조사 누적 사용량을 구별하세요.
 - **시드**는 루트의 두 CSV, `AGENTS.md`, `data/eth_pool.json`을 사용합니다. 원래 경로와 파일명을 유지하세요. 2026년 12월 30일 기준 가스 수신 주소 3,020곳과 이벤트 시드 2곳을 불러오며, Ethereum 메인 분배 지갑을 제외한 핫월렛 39곳을 감시합니다.
 - **로컬 전용 파일**에는 `monitor/.env`, `monitor/labels.json`, `monitor/state.db`, 실행 로그와 내보내기 결과가 포함됩니다. 키·개인 설정·DB를 저장소에 올리지 마세요. 과거 보고서가 참조하는 대용량 조사 원장과 일부 첨부 파일은 공개본에서 제외했습니다.

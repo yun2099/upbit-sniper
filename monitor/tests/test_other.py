@@ -40,8 +40,10 @@ class Registry(Isolated):
         self.assertEqual(sum(map(len, groups)), 69)
         self.assertFalse(set(EVM) & set(OTHER))
         for chain, role, address, label in EXTRA_SEEDS:
-            self.assertIn(chain, set(EVM) | set(OTHER))
-            self.assertIn(role, {"hot", "gas", "cold"})
+            self.assertIn(chain, set(EVM) | set(OTHER) | {"evm"})
+            self.assertIn(role, {"hot", "gas", "cold", "bithumb_event", "bithumb_funder", "observe", "collector"})
+            if chain=="evm":
+                self.assertIn(role, {"bithumb_event", "bithumb_funder"})
             self.assertTrue(address and label)
 
     def test_height_units(self):

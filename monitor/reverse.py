@@ -247,7 +247,8 @@ def execute(conn,hours=None,limit=None,resume=False,http=None):
             raise Unavailable('기준 목록 미확인')
         rpcs={c:public(c,h) for c in DATASETS}
         if info is None:
-            info=plan(h,m,rpcs,started,hours,limit)
+            from .intel_store import priority
+            info=plan(h,m,rpcs,started,hours,limit,priority(conn))
             if not info['tokens']:
                 raise Unavailable('검증된 시장이 없음')
             with conn:

@@ -23,8 +23,10 @@ def main():
     load_env()
     p=argparse.ArgumentParser(description='업비트 공개 온체인 모니터')
     modes=p.add_mutually_exclusive_group(required=True)
-    for name in ('once','daemon','dashboard','export','status','reverse-scan','ata-check'):
+    for name in ('once','daemon','dashboard','export','status','reverse-scan','ata-check','intel-scan'):
         modes.add_argument('--'+name,action='store_true')
+    modes.add_argument('--add-safe',nargs=3,metavar=('CHAIN','SYMBOL','ADDRESS'))
+    p.add_argument('--modules',help='--intel-scan 전용. circulation,governance,exchanges')
     p.add_argument('--hours',type=int,help='역방향 조회 시간창, 기본 24시간')
     p.add_argument('--max-tokens',type=int)
     p.add_argument('--resume',action='store_true')
@@ -36,6 +38,13 @@ def main():
     p.add_argument('--initial-blocks',type=int,default=setting('INITIAL_BLOCKS',1))
     p.add_argument('--max-blocks',type=int,default=setting('MAX_BLOCKS',32,1,4096))
     args=p.parse_args()
+    if args.modules is not None and not args.intel_scan:
+        p.error('--modules는 --intel-scan 전용')
+    if args.intel_scan:
+        from .intel import MODULES
+        modules=tuple(dict.fromkeys(x.strip() for x in args.modules.split(','))) if args.modules is not None else MODULES
+        if not set(modules)<=set(MODULES):
+            p.error('--modules 목록 확인 필요')
     if not args.reverse_scan and (args.hours is not None or args.max_tokens is not None or args.resume):
         p.error('--hours, --max-tokens, --resume은 --reverse-scan 전용')
     if args.signatures is not None and (not args.ata_check or not 1<=args.signatures<=1000):
@@ -58,15 +67,27 @@ def main():
         print('시드',seeds,'ETH 메인 제외 핫월렛',conn.execute("""SELECT COUNT(*) FROM wallets
                WHERE chain='eth' AND role='hot' AND address NOT IN
                (SELECT address FROM wallets WHERE chain='eth' AND role='main')""").fetchone()[0],flush=True)
-        if args.reverse_scan or args.ata_check:
+        if args.add_safe:
+            from .intel_governance import add_safe
+            chain,symbol,address=args.add_safe
+            try:
+                added=add_safe(conn,resolve(chain),symbol,address)
+            except ValueError:
+                p.error('지원 체인, 심볼 또는 Safe 주소 형식 확인 필요')
+            print('Safe 등록' if added else '이미 감시 중인 Safe')
+            return 0
+        if args.reverse_scan or args.ata_check or args.intel_scan:
             import fcntl
-            mode='reverse' if args.reverse_scan else 'ata'
+            mode='reverse' if args.reverse_scan else 'intel' if args.intel_scan else 'ata'
             with (ROOT/(mode+'.lock')).open('a') as lock:
                 try:
                     fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
                 except BlockingIOError:
                     p.error('동일한 수동 조사가 실행 중입니다.')
                 try:
+                    if args.intel_scan:
+                        from .intel import execute
+                        return execute(conn,modules)
                     if args.reverse_scan:
                         from .reverse import execute
                         return execute(conn,args.hours,args.max_tokens,args.resume)
@@ -81,8 +102,10 @@ def main():
                 c=resolve(chain)
             except ValueError as exc:
                 p.error(str(exc))
-            if role not in ('event','deposit','hot','main','cold','gas','recovery','observe'):
-                p.error('role = event, deposit, hot, main, cold, gas, recovery, observe')
+            if role not in ('event','deposit','hot','main','cold','gas','recovery','observe','collector','bithumb_event','bithumb_funder'):
+                p.error('role = event, deposit, hot, main, cold, gas, recovery, observe, collector, bithumb_event, bithumb_funder')
+            if role.startswith('bithumb_') and c not in EVM and c!='evm':
+                p.error('빗썸 역할은 EVM 체인 전용')
             if c in EVM or c=='evm':
                 if not EVM_ADDR.fullmatch(a):
                     p.error('EVM 주소 형식 확인 필요')

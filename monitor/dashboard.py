@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
 
 from .config import KST, NA, explorer
+from . import intel_store
 
 WEB = Path(__file__).with_name("web")
 # Only project documented fields. Never expose raw provider, webhook or cache tables.
@@ -49,6 +50,34 @@ ORDERS = {
               "WHEN 'height' THEN 3 WHEN 'pending' THEN 4 ELSE 5 END,chain",
     "wallets": "active DESC,ts DESC,chain,address,role",
 }
+# Legacy one-shot databases do not have T4 tables. Keep their export schema intact.
+INTEL_EVENT = "id run ts track section source chain symbol grade kind score status reason reference wallet token amount recipient detail"
+INTEL = {
+    'intel_watchlist_rank': 'run ts rank track chain symbol name status venues base_score score token priority reason detail',
+    'intel_signals': INTEL_EVENT, 'snapshot_proposals': INTEL_EVENT,
+    'safe_pending': INTEL_EVENT, 'exchange_diff': INTEL_EVENT,
+    'intel_coverage': 'run ts track chain source item code status previous',
+}
+INTEL_QUERY = {
+    'intel_watchlist_rank': f'SELECT * FROM intel_watchlist_rank WHERE run=({intel_store.LATEST})',
+    'intel_signals': "SELECT * FROM intel_signals WHERE run IN (SELECT id FROM intel_runs WHERE status='done')",
+    'intel_coverage': """SELECT run,ts,'T4' AS track,'' AS chain,source,item,code,
+           CASE WHEN code IN (401,402,403,407,429,451) THEN '접근 제한/미확인' ELSE status END AS status,
+           datetime(previous,'unixepoch','+9 hours') AS previous FROM intel_snapshots
+           WHERE run=(SELECT max(id) FROM intel_runs WHERE status='done')""",
+}
+for _tab,_section,_module in [('safe_pending','safe','governance'),('snapshot_proposals','snapshot','governance'),('exchange_diff','exchange','exchanges')]:
+    INTEL_QUERY[_tab] = (f"SELECT * FROM intel_signals WHERE section='{_section}' AND run="
+                         f"(SELECT max(id) FROM intel_runs WHERE status='done' AND instr(modules,'{_module}')>0)")
+FILTERS.update({k:['track','source','grade','status','kind','run'] for k,v in INTEL.items() if v==INTEL_EVENT})
+FILTERS['intel_watchlist_rank']=['track','status','priority']
+FILTERS['intel_coverage']=['track','source','code','status']
+ORDERS.update(intel_watchlist_rank='rank',intel_coverage='source,item')
+
+def _columns(tab):
+    return INTEL.get(tab,FIELDS.get(tab,REVERSE_COLUMNS))
+
+
 # Never link through a URL in an untrusted token name, error, or description.
 _TX = re.compile(r"(?:0x[0-9A-Fa-f]{64}|[0-9A-Fa-f]{64}|[1-9A-HJ-NP-Za-km-z]{80,90})")
 _URL = re.compile(r"(?i)\b(?:https?|wss?|sqlite|ftp)://[^\s<>\"']+")
@@ -88,6 +117,9 @@ def _kst(ts):
 def _public(row) -> dict:
     item = {k: _clean(row[k]) for k in row.keys() if k not in ("link", "detail")}
     item["kst"] = _kst(row["ts"])
+    if "reference" in row.keys():
+        ref = row["reference"] or ""
+        item["reference"] = ref if intel_store.LINK.fullmatch(ref) else ""
     if "link" in row.keys():
         tx = item["tx"] or ""
         url = explorer(item["chain"], tx) if _TX.fullmatch(tx) else NA
@@ -117,6 +149,8 @@ def _read(path: Path):
 
 def _selection(tab, params):
     table = "alerts" if tab == "ignored" else tab
+    if tab in INTEL:
+        table="("+INTEL_QUERY[tab]+")"
     if tab=="reverse_scan":
         table="("+REVERSE_SQL+")"
     clauses, args = [], []
@@ -129,7 +163,7 @@ def _selection(tab, params):
     q = params.get("q", "").strip()
     if q:
         # Keep % and _ literal. Do not allow probing secrets through raw error URLs.
-        searchable = [k for k in FIELDS.get(tab,REVERSE_COLUMNS).split() if k not in {"link", "detail", "error", "ts"}]
+        searchable = [k for k in _columns(tab).split() if k not in {"link", "detail", "error", "ts"}]
         tests = [f"instr(lower({k}),lower(?))>0" for k in searchable]
         tests.append("instr(datetime(ts,'unixepoch','+9 hours'),?)>0")
         clauses.append("(" + " OR ".join(tests) + ")")
@@ -141,6 +175,11 @@ def _selection(tab, params):
 def _summary(db):
     counts, choices, networks = {}, {}, set()
     tabs=list(FIELDS)
+    intel = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intel_runs'").fetchone():
+        intel = db.execute("SELECT * FROM intel_runs WHERE status='done' ORDER BY id DESC LIMIT 1").fetchone()
+        if intel:
+            tabs.extend(INTEL)
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reverse_items'").fetchone():
         if db.execute("SELECT 1 FROM reverse_items LIMIT 1").fetchone():
             tabs.append('reverse_scan')
@@ -151,9 +190,9 @@ def _summary(db):
         for field in ["chain", *FILTERS[tab]]:
             values = db.execute(f"SELECT DISTINCT {field}" + query + f" ORDER BY {field}")
             opts = [str(_clean(r[0])) for r in values if r[0] is not None and r[0] != ""]
-            if field=="track" and "T3" not in opts:
-                opts.append("T3")
-            if field=="kind" and "Solana ATA" not in opts:
+            if field=="track" and tab not in INTEL:
+                opts.extend(x for x in ('T3','BT') if x not in opts)
+            if field=="kind" and tab not in INTEL and "Solana ATA" not in opts:
                 opts.append("Solana ATA")
             choices[tab][field] = opts
             if field == "chain":
@@ -170,6 +209,16 @@ def _summary(db):
         case = _clean(json.loads(db.execute('SELECT data FROM oneshot_summary').fetchone()[0]))
         calls = (calls[0]+case['shared'][0], calls[1]+case['shared'][1], calls[2])
     early=[]
+    if intel:
+        meta=json.loads(intel['stats'])
+        early.append(['T4 · 사전 인텔리전스',
+                      f"{_kst(intel['finished'])} KST · {intel['modules']} · 교집합 {counts['intel_watchlist_rank']}종 · "
+                      f"T3 우선 {len(intel_store.priority(db))}개 · 요청 {meta['requests']}회 · 403 {meta['forbidden']}회 · 429 {meta['throttled']}회"])
+        if 'safes' in meta:
+            n=sum(x.get('pending') is not None for x in meta['safes'])
+            early.append(['제안과 서명 대기',
+                          f"Snapshot {meta['proposals']['examined']:,}건 조회 · 키워드 {meta['proposals']['matched']}건 · "
+                          f"Safe {n}/{len(meta['safes'])}곳 응답 · 미실행 {sum(x.get('pending') or 0 for x in meta['safes'])}건"])
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reverse_runs'").fetchone():
         run=db.execute("SELECT * FROM reverse_runs ORDER BY id DESC LIMIT 1").fetchone()
         if run:
@@ -201,7 +250,7 @@ def _summary(db):
 
 
 def _rows(db, tab, query, args, limit=None, offset=0):
-    columns = ",".join(FIELDS.get(tab,REVERSE_COLUMNS).split())
+    columns = ",".join(_columns(tab).split())
     if tab=="paths":
         columns += ",(SELECT tag FROM xrpl WHERE xrpl.id=paths.id) AS destination_tag"
         columns += ",(SELECT issuer FROM xrpl WHERE xrpl.id=paths.id) AS issuer"
@@ -300,12 +349,16 @@ def export(db_path: Path, out_dir: Path) -> Path:
                 summary["counts"]["inventory"]=count
                 summary["filters"]["inventory"]={k:sorted(v) for k,v in choices.items()}
             (stage / "summary.json").write_text(_json(summary), encoding="utf-8")
-            for filename in (*FIELDS, 'discovered_wallets'):
+            intel_tabs=[tab for tab in INTEL if tab in summary['counts']]
+            extra.extend(intel_tabs)
+            if intel_tabs:
+                intel_store.publish(db,stage)
+            for filename in (*FIELDS, *intel_tabs, 'discovered_wallets'):
                 tab='wallets' if filename=='discovered_wallets' else filename
                 query,args=_selection(tab,{})
                 if filename=='discovered_wallets':
-                    query+=" WHERE role IN ('gas_receiver','relay','reverse_watch','sol_funded') OR (role='hot' AND source LIKE '운영 추정 · 대규모 충전%')"
-                keys = [*FIELDS[tab].split(), "kst"]
+                    query+=" WHERE role IN ('gas_receiver','relay','reverse_watch','sol_funded','bithumb_watch') OR (role='hot' AND source LIKE '운영 추정 · 대규모 충전%')"
+                keys = [*_columns(tab).split(), "kst"]
                 if tab == "paths":
                     keys.extend(["destination_tag","issuer","paired_total"])
                 if tab == "chains":
@@ -392,7 +445,7 @@ def make_server(db_path: Path, port: int) -> ThreadingHTTPServer:
                     return self.send_error(400)
                 if parts.path in ("/", "/index.html"):
                     return self.reply(page, mime="text/html")
-                if parts.path not in ("/api/summary", "/api/reverse_scan", *("/api/" + name for name in FIELDS)):
+                if parts.path not in ("/api/summary", "/api/reverse_scan", *("/api/" + name for name in (*FIELDS,*INTEL))):
                     return self.send_error(404)
                 tab = parts.path.split("/")[-1]
                 values = parse_qs(parts.query, max_num_fields=16)
