@@ -214,6 +214,80 @@ class Governance(Fixture):
 
 
 class Exchanges(Fixture):
+    def test_foreign_priority_has_independent_cutoff_and_exported_status(self):
+        self.m.set_upbit_markets(['KRW-ETH','USDT-REZ','BTC-XAN'])
+        candidates=[('REZ',TOKEN,81),('XAN',OTHER,79),(PROJECT,SAFE,55)]
+        rows=[dict(symbol=s,chain='eth',token=t,name=s,base_score=n,venues=['alpha'],
+                   status='미상장' if s==PROJECT else '외화 전용') for s,t,n in candidates]
+        md={t:dict(asset=s,decimals=18,name=s,supply_raw='100000') for s,t,_ in candidates}
+        with patch.dict('os.environ',INTEL_MIN_SCORE='',INTEL_KRW_MIN_SCORE=''), \
+                patch.object(gov,'evidence',return_value=(42,md)),patch.object(gov,'quote',return_value={}):
+            intel.finalize(self.store,None,self.m,rows)
+            self.store.finish(MockHTTP())
+            self.assertEqual([tuple(r) for r in self.c.execute(
+                'SELECT symbol,priority,reason FROM intel_watchlist_rank ORDER BY rank')],
+                [('REZ',1,'T3 원화 승격 우선 재검증'),('XAN',0,'점수 미달'),(PROJECT,1,'T3 우선 재검증')])
+            publish(self.c,self.root)
+            saved=json.loads((self.root/'intel_priority_tokens.json').read_text())
+            self.assertEqual([(x['symbol'],x['status']) for x in saved],[('REZ','외화 전용'),(PROJECT,'미상장')])
+            with patch.dict('os.environ',INTEL_KRW_MIN_SCORE='82'):
+                self.assertEqual([x['symbol'] for x in priority(self.c)],[PROJECT])
+            with patch.dict('os.environ',INTEL_MIN_SCORE='90',INTEL_KRW_MIN_SCORE='70'):
+                self.assertEqual([x['symbol'] for x in priority(self.c)],['REZ'])
+
+    def test_foreign_priority_requires_valid_contract_and_current_clear_market(self):
+        self.m.set_upbit_markets(['KRW-ETH','USDT-REZ'])
+        md=dict(asset='REZ',name='Renzo',decimals=18,supply_raw='1000')
+        row=dict(symbol='REZ',chain='eth',token=TOKEN,name='Renzo',score=80,status='외화 전용',onchain=md)
+        with patch.dict('os.environ',INTEL_KRW_MIN_SCORE='80'):
+            self.assertFalse(intel.validate(row,self.m))
+            for changes in (dict(token=ZERO),dict(token='invalid'),dict(score=79),dict(chain='solana'),
+                            dict(onchain=dict(md,asset='XAN')),dict(onchain=dict(md,supply_raw='0')),
+                            dict(status='미상장')):
+                self.assertTrue(intel.validate(dict(row,**changes),self.m))
+            self.m.terms['REZ']='출금 전용'
+            self.assertEqual(intel.validate(row,self.m),'출금 전용')
+            self.m.terms.clear()
+            self.m.set_upbit_markets(['KRW-REZ','USDT-REZ'])
+            self.assertTrue(intel.validate(row,self.m))
+
+    def test_foreign_t4_refresh_replaces_old_cache_and_preserves_notices(self):
+        with self.c:
+            db.put(self.c,'feed:markets',[{'market':'KRW-REZ'}])
+            db.put(self.c,'announced',{'APE':42})
+        feed={'markets':[{'market':'KRW-BTC'},{'market':'KRW-ETH'},{'market':'USDT-REZ'},
+                         {'market':'BTC-XAN','market_warning':'CAUTION'}],
+              'wallet':[{'currency':'LDO','wallet_state':'withdraw_only'}],
+              'networks':[{'currency':'ETH','net_type':'ETH','wallet_state':'working'}],
+              'notice':{'data':{'notices':[{'id':2,'title':'신규 거래지원 (HUMA)'}]}}}
+        class Local:
+            def fetch(self,k,url):
+                return response(feed[k])
+        _,m,_=ex.collect(self.store,Local(),False,False)
+        self.assertTrue(m.ready)
+        self.assertEqual(m.foreign_only,{'REZ','XAN'})
+        self.assertEqual(m.krw,{'ETH','BTC'})
+        self.assertTrue({'LDO','APE','XAN','HUMA'}<=m.terms.keys())
+
+    def test_foreign_t3_plan_requires_t4_match_even_for_manual_and_alpha(self):
+        self.m.set_upbit_markets(['KRW-ETH','USDT-REZ'])
+        item=dict(name='Renzo',symbol='REZ',status='외화 전용',intel_score=99)
+        self.m.alpha={('eth',TOKEN):item}
+        self.m.custom={'reverse':[dict(item,chain='eth',token=OTHER)]}
+        row=dict(item,chain='eth',token=TOKEN,score=81)
+        prices={TOKEN:dict(price='1',liquidity='10000',volume='1000',dex_symbol='REZ')}
+        md={TOKEN:dict(name='Renzo',asset='REZ',supply_raw='100000',decimals=6)}
+        with patch.dict('os.environ',INTEL_KRW_MIN_SCORE='80'), \
+                patch.object(reverse_sources,'prices',return_value=prices), \
+                patch.object(reverse_sources,'bounds',return_value={'hi':42}), \
+                patch.object(reverse_sources,'token_meta',return_value=md):
+            for rows in ([],[dict(row,score=79)],[dict(row,status='미상장')],[dict(row,symbol='XAN')]):
+                self.assertEqual(list(reverse_sources.shortlist(self.m,rows)),[])
+            selected,=reverse_sources.plan(None,self.m,{'eth':None},now(),24,2,[row])['tokens']
+            self.assertEqual((selected['token'],selected['status'],selected['intel_score']),(TOKEN,'외화 전용',81))
+            self.m.set_upbit_markets(['KRW-REZ','USDT-REZ'])
+            self.assertEqual(list(reverse_sources.shortlist(self.m,[row])),[])
+
     def test_cutoff_is_inclusive_and_runtime_configurable(self):
         row=dict(status='미상장',chain='eth',token=TOKEN,symbol=PROJECT,name='Sample',
                  onchain=dict(asset=PROJECT,decimals=18,supply_raw='1000000'),score=55)

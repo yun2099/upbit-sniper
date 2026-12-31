@@ -199,7 +199,7 @@ def evm_events(rpc,eng,block,logs):
             gas=eng.recent(a,'','핫월렛 출금',ts-900)
             if a in refunds or (gas and Decimal(gas['amount'])==Decimal('.12')):
                 e['origin']=prior_sender(rpc,a,token,e['raw'],n)
-        eng.m.decorate(rpc.http,c,e)
+        eng.m.decorate(rpc.http,c,e,allow_foreign='event' in (eng.roles(a)|eng.roles(b)))
         if eng.roles(b) & {bithumb.EVENT,bithumb.WATCH} and e.get('verified'):
             eng.m.check_identity(c,e)
         result.append(e)
@@ -258,5 +258,5 @@ def other_range(http,eng,start,end):
                 item=eng.m.alpha.get((c,e['token']))
                 if item and e['asset'] in ('SPL','TRC20',NA):
                     e.update(asset=item['symbol'],name=item.get('name',NA))
-                eng.m.decorate(http,c,e)
+                eng.m.decorate(http,c,e,allow_foreign='event' in (eng.roles(e['src'])|eng.roles(e['dst'])))
         eng.process(events,n,max((e['ts'] for e in events),default=now()))

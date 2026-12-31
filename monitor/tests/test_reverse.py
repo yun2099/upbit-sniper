@@ -2,11 +2,13 @@
 from decimal import Decimal as D
 import os
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch,Mock
 import zlib
 
-from monitor import db,markets,reverse,reverse_sources as sources
+from monitor import dashboard,db,markets,reverse,reverse_sources as sources
 from monitor.engine import Engine
 from monitor.config import pack
 from monitor.reverse_http import SlowHTTP,Paused,Unavailable
@@ -84,6 +86,76 @@ class Reverse(unittest.TestCase):
             self.assertEqual(e['amount'],total)
             self.assertEqual(e['krw'],str(int(total)*1400)+'.00')
             self.assertTrue(e['verified'])
+
+    def foreign_pair(self,pair=(10,109990)):
+        self.m.set_upbit_markets(['KRW-ETH','USDT-REZ'])
+        self.m.alpha['eth',T].update(symbol='REZ',name='REZ')
+        node=Node(pair,'REZ')
+        meta=dict(item('REZ'),status='외화 전용',intel_score=81)
+        logs=[[n,0,word(n),A,B,str(node.amounts[n-10]),n*100] for n in (10,11)]
+        return node,meta,logs
+
+    def test_foreign_floor_uses_bulk_alone_and_respects_stricter_run_floor(self):
+        _,meta,logs=self.foreign_pair((10,99990))
+        self.assertFalse(reverse.find_pairs(logs,[],meta,{},D(30000))[1])
+        self.assertTrue(reverse.find_pairs(logs,[],item(),{},D(30000))[1])
+        with patch.dict(os.environ,REVERSE_FOREIGN_MIN_USD='99990'):
+            self.assertTrue(reverse.find_pairs(logs,[],meta,{},D(30000))[1])
+            self.assertFalse(reverse.find_pairs(logs,[],meta,{},D(100000))[1])
+            frozen=dict(meta,min_usd='100000')
+            self.assertFalse(reverse.find_pairs(logs,[],frozen,{},D(30000))[1])
+        with patch.dict(os.environ,REVERSE_FOREIGN_MIN_USD='0'):
+            with self.assertRaises(ValueError):
+                reverse.find_pairs(logs,[],meta,{},D(30000))
+
+    def test_foreign_rechecks_final_price_and_market_before_alert(self):
+        node,meta,logs=self.foreign_pair()
+        self.assertTrue(reverse.find_pairs(logs,[],meta,{},D(30000))[1])
+        node.http.request.return_value['pairs'][0]['priceUsd']='0.90'
+        self.assertIsNone(reverse.validate(node,self.m,meta,W,*logs,set(),D(30000))[0])
+        node.http.request.return_value['pairs'][0]['priceUsd']='1'
+        with patch.dict(os.environ,INTEL_KRW_MIN_SCORE='82'):
+            self.assertIsNone(reverse.validate(node,self.m,meta,W,*logs,set(),D(30000))[0])
+        self.m.set_upbit_markets(['KRW-REZ','USDT-REZ'])
+        self.assertIsNone(reverse.validate(node,self.m,meta,W,*logs,set(),D(30000))[0])
+
+    def foreign_watch(self):
+        node,meta,logs=self.foreign_pair()
+        event,_=reverse.validate(node,self.m,meta,W,*logs,set(),D(30000))
+        self.assertEqual((event['bulk_usd'],event['min_usd']),('109990','100000'))
+        with self.conn:
+            reverse.register(Engine(self.conn,'eth',self.m),event)
+        record=self.conn.execute("SELECT * FROM alerts WHERE track='T3'").fetchone()
+        self.assertEqual(json.loads(record['detail'])['status'],'외화 전용')
+        self.assertIn('원화 승격 후보(외화 전용)',record['reason'])
+        self.assertIn('원화 승격 후보(외화 전용)',self.conn.execute(
+            "SELECT source FROM wallets WHERE role='reverse_watch'").fetchone()[0])
+        return Engine(self.conn,'eth',self.m)
+
+    def test_foreign_watch_promotes_on_verified_gas(self):
+        eng=self.foreign_watch()
+        eng.process([dict(src=G,dst=B,asset='ETH',idx=-1,ts=1200,tx=word(12),token='',
+                          nonce=1,code=False,amount='0.000055')],12,1200,checkpoint=False)
+        self.assertEqual(self.grades(),['HIGH','CRITICAL'])
+        reason=self.conn.execute("SELECT reason FROM alerts WHERE grade='CRITICAL' AND track='T3'").fetchone()[0]
+        self.assertIn('원화 승격 후보(외화 전용)',reason)
+
+    def test_foreign_watch_export_labels_market_separately_from_watch_status(self):
+        self.foreign_watch()
+        with TemporaryDirectory() as folder:
+            dashboard._early_tables(self.conn,Path(folder))
+            row,=json.loads((Path(folder)/'reverse_watch.json').read_text())
+            self.assertEqual(row['status'],'watching')
+            self.assertEqual(row['kind'],'원화 승격 후보(외화 전용)')
+            self.assertIn('원화 승격 후보(외화 전용)',row['reason'])
+            self.assertEqual(row['detail']['status'],'외화 전용')
+
+    def test_krw_listing_blocks_foreign_watch_promotion(self):
+        eng=self.foreign_watch()
+        self.m.set_upbit_markets(['KRW-REZ','USDT-REZ'])
+        eng.process([dict(src=G,dst=B,asset='ETH',idx=-1,ts=1200,tx=word(12),token='',
+                          nonce=1,code=False,amount='0.000055')],12,1200,checkpoint=False)
+        self.assertEqual(self.grades(),['HIGH'])
 
     def test_activity_contract_and_forgery(self):
         for kw in (dict(nonce=6),dict(code='0xaf'),dict(fake=True)):

@@ -22,7 +22,8 @@ class Bithumb(unittest.TestCase):
         for c,r,a,s in EXTRA_SEEDS:
             if r in bt.ROLES:
                 db.seed(self.con,c,r,a,s)
-        db.put(self.con,'feed:bithumb',[dict(market='KRW-'+s) for s in ('ACU','DOS','STRN','USDT')])
+        db.put(self.con,'feed:bithumb',[dict(market=s) for s in
+               ('KRW-ACU','KRW-DOS','KRW-STRN','KRW-USDT','KRW-DGAI','KRW-DIA','BTC-ACU','BTC-BTONLY')])
         self.m = markets.Markets(self.con)
         self.m.custom = {}
         self.m.ready = True
@@ -100,6 +101,39 @@ class Bithumb(unittest.TestCase):
     def test_listed(self):
         for sym in ('ACU','DOS','STRN','USDT'):
             self.assertFalse(self.send(self.credit(sym=sym)))
+
+    def test_btc_only_event_split_is_marked_at_both_grades(self):
+        self.m.markets.add('BTONLY')
+        test=self.credit(100,'btonly')
+        self.send(test)
+        self.assertIs(test['bithumb_btc_only'],True)
+        alerts=self.send(self.credit(19999900,'BTONLY'))
+        self.assertEqual([g for g,k in alerts],['HIGH','CRITICAL'])
+        for reason,detail in self.con.execute("SELECT reason,detail FROM alerts WHERE track='BT'"):
+            self.assertIn('빗썸 BTC 기상장 · KRW 미상장',reason)
+            data=json.loads(detail)
+            self.assertIs(data['bithumb_btc_only'],True)
+            self.assertIs(data['upbit_listed'],True)
+
+    def test_btc_only_bulk_and_replacement_candidate(self):
+        self.eng.add(C,bt.WATCH,1,500,'test',C)
+        self.send(self.credit(10000,'BTONLY'))
+        alerts=self.send(self.credit(10,'BTONLY',dst=C,balances={C:[0,10*10**6]}))
+        self.assertEqual([g for g,k in alerts],['HIGH','WATCH'])
+        for reason, in self.con.execute("SELECT reason FROM alerts WHERE track='BT'"):
+            self.assertIn('빗썸 BTC 기상장 · KRW 미상장',reason)
+
+    def test_krw_listing_wins_over_btc_market(self):
+        self.assertEqual(self.m.bithumb_btc_only,{'BTONLY'})
+        for sym in ('DGAI','DIA','ACU'):
+            self.assertFalse(self.send(self.credit(10000,sym)))
+        rows=self.con.execute("SELECT grade,reason FROM alerts WHERE track='BT'")
+        self.assertEqual([tuple(r) for r in rows],[('IGNORED','빗썸 기상장')]*3)
+
+    def test_btc_only_does_not_relax_block_proof_or_spam_veto(self):
+        for opts in (dict(balances={B:[0,0]}),dict(identity_diff=True),dict(dust=True),dict(name='Claim')):
+            self.assertFalse(self.send(self.credit(100,'BTONLY',**opts)))
+        self.assertEqual(self.con.execute('SELECT count(*) FROM bithumb_tests').fetchone()[0],0)
 
     def test_zero_and_cloned_log(self):
         for sym in ('ALPHA','ODYSSEY','TENDIE'):

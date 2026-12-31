@@ -2,12 +2,16 @@
 from decimal import Decimal as D
 import json
 import os
-from . import ata, bithumb, db, notify
+from . import ata, bithumb, db, notify, signals
 from .config import NA, ZERO, explorer, now, pack, fmt, setting
 from .chains import EVM
 
 DIRECT={'event','deposit','gas_receiver','observe','collector'}
 FUNDS={'cold','main','hot','gas','cross_hot'}
+FOREIGN_REASON='업비트 BTC/USDT 기상장 · KRW 미상장'
+FOREIGN_IN='원화 미상장(외화 전용) 이벤트 입금'
+FOREIGN_PAIR='원화 미상장(외화 전용) 테스트 + 본물량'
+FOREIGN_SWEEP='원화 미상장(외화 전용) Sweep'
 CEX=set("""
 0x690c3eebf6ee237f00fc96f9766282f096c191cc 0x28c6c06298d514db089934071355e5743bf21d60
 0xa9ac43f5b5e38155a288d1a01d2cbc4478e14573 0xf89d7b9c864f589bbf53a82105107622b35eaa40
@@ -18,9 +22,9 @@ CEX=set("""
 TOPUP={'eth':10,'bsc':50,'pol':10000,'avax':100,'kaia':50000,'solana':1000,'tron':50000,'xrp':50000}
 
 
-def neat(test,bulk):
+def neat(test,bulk,*,max_test=1000):
     a,b=D(test),D(bulk)
-    return D(1)<=a<=1000 and b>a and a+b>=10000 and (a+b)%10000==0
+    return D(1)<=a<=max_test and b>a and a+b>=10000 and (a+b)%10000==0
 
 
 def relay_ok(received, amounts, hops):
@@ -120,20 +124,24 @@ class Engine:
     def promote(self,e,addr,gas=False):
         if self.c not in EVM or 'reverse_watch' not in self.roles(addr) or self.height<=0:
             return
-        from .signals import exclude
+        from .intel_store import KRW_LABEL
         for r in self.db.execute("""SELECT w.*,a.symbol,a.name,a.amount,a.alpha,a.path,a.tx,a.detail
                 FROM reverse_watch w JOIN alerts a ON w.alert=a.id
                 WHERE w.chain=? AND w.address=? AND w.status='watching'""",(self.c,addr)).fetchall():
+            original=json.loads(r['detail'] or '{}')
+            foreign=original.get('status')=='외화 전용'
+            if foreign and r['symbol'].upper() not in self.m.foreign_only:
+                continue
             later=self.height>r['block']
             if self.height==r['block']:
                 if gas:
-                    index=json.loads(r['detail']).get('tx_index')
+                    index=original.get('tx_index')
                     later=index is not None and e.get('tx_index',-1)>index
                 else:
                     later=e['idx']>r['idx'] and e['tx']!=r['tx']
             if (not later or e['ts']<r['ts']
                     or (not gas and r['token']!=e['token'])
-                    or exclude(self.m,self.c,r['token'],r['symbol'],r['name'])):
+                    or signals.exclude(self.m,self.c,r['token'],r['symbol'],r['name'],allow_foreign=foreign)):
                 continue
             reason='가스비 유입' if gas else '집금 지갑으로 검증된 Sweep'
             trail=r['path']+' · '+e['src']+' → '+e['dst']
@@ -145,9 +153,13 @@ class Engine:
                     (key,self.c,addr,r['token'])).rowcount:
                 continue
             title='역방향 선행 포착 → 업비트 귀속 확정'
+            if foreign:
+                title=KRW_LABEL+' · '+title
+                reason=KRW_LABEL+' · '+reason
             self.path(event,'T3',title,1,trail,r)
             self.alert(event,'T3','CRITICAL',title,addr,1,trail,reason+' · 등록 주소 기준, 거래지원 여부 미확정',
-                       dict(original=r['tx'],test_alert=r['alert'],block=self.height,trigger=e))
+                       dict(original=r['tx'],test_alert=r['alert'],block=self.height,trigger=e,
+                            status=original.get('status','미상장')))
 
     def native(self,e):
         bithumb.native(self,e)
@@ -307,6 +319,65 @@ class Engine:
         self.alert(event,'T2',grade,'브리지 호출',a,r['hop'],path,
                    d['destination']+' · '+support+' · 목적지 최종 수령 미확인',d)
 
+    def _foreign_test(self,e,bulk):
+        """Only a verified T1 event deposit may be used, once, as the test leg."""
+        clusters=self.labels.get('clusters',{})
+        group=clusters.get(e['src'])
+        rows=self.db.execute("""SELECT p.src,p.amount,p.ts,p.tx,p.kind FROM paths p
+            JOIN alerts a ON a.id=p.id AND a.grade!='IGNORED'
+            WHERE p.chain=? AND p.dst=? AND p.token=? AND p.asset=? COLLATE NOCASE
+            AND p.track='T1' AND p.kind IN (?,?) AND p.ts BETWEEN ? AND ?
+            ORDER BY p.ts DESC,p.rowid DESC""",
+            (self.c,e['dst'],e['token'],e['asset'],FOREIGN_IN,FOREIGN_PAIR,e['ts']-30*86400,e['ts']))
+        for prev in rows:
+            if prev['src']!=e['src'] and not (isinstance(group,str) and group.strip()
+                                              and group==clusters.get(prev['src'])):
+                continue
+            if prev['kind']==FOREIGN_PAIR:
+                break
+            test=D(prev['amount'])
+            if prev['tx']!=e['tx'] and 1<=test<=5000 and bulk>test and (
+                    bulk>=10000 or neat(test,bulk,max_test=5000)):
+                return prev
+
+    def _foreign_event(self,e,incoming,sweep,gas):
+        a,b=e['src'],e['dst']
+        path=a+' → '+b
+        wallet=b if incoming else a
+        kind=FOREIGN_IN if incoming else FOREIGN_SWEEP
+        if (e.get('snapshot') or e.get('dust') or e.get('identity_diff') or e.get('invalid')
+                or not a or a==ZERO):
+            return self.skip(e,kind,FOREIGN_REASON+' · 더스트 또는 실입금·신원 근거 부족','T1',1,path)
+        qty=D(e['amount'])
+        usd=D(e['usd']) if e.get('usd') not in (None,'',NA) else D(0)
+        test=self._foreign_test(e,qty) if incoming and qty>5000 else None
+        grade='HIGH'
+        if test:
+            kind=FOREIGN_PAIR
+            e.update(test=test['amount'],test_tx=test['tx'],sum=fmt(D(test['amount'])+qty))
+            evidence=f"{e['test']} + {e['amount']} = {e['sum']} · 동일 송신자 또는 지정 클러스터"
+            if signals.has_market(e) or usd>=10000:
+                grade='CRITICAL'
+            else:
+                evidence+=' · 시장성 또는 본물량 가치 기준 미확인'
+        elif not (1<=qty<=5000 or qty>=10000 or usd>=10000):
+            return self.skip(e,kind,FOREIGN_REASON+' · 수량·금액 기준 미달','T1',1,path)
+        elif incoming:
+            evidence='소액 테스트 의심' if qty<=5000 and usd<10000 else '단발 대량 입금'
+        elif sweep:
+            evidence=f"가스 수신 {e['ts']-gas['ts']}초 뒤 이벤트 지갑 출금"
+        elif self.roles(b)&{'hot','main','cold','collector'} or b in self.labels.get('collectors',{}).get(self.c,[]):
+            evidence='등록 집금처로 이벤트 지갑 출금'
+        elif e.get('balances',{}).get(a,[None,None])[1]=='0':
+            evidence='이벤트 지갑 전량 출금 · 집금처 미확인'
+        else:
+            return self.skip(e,kind,FOREIGN_REASON+' · 집금 근거 미확인','T1',1,path)
+        if not self.path(e,'T1',kind,1,path,test or (gas if sweep else None)):
+            return
+        # Keep the exception local to the event wallet. Do not follow the token
+        # into normal customer addresses or register them as watched_tokens.
+        self._token_alert(e,'T1',grade,kind,wallet,1,path,FOREIGN_REASON+' · '+evidence,outgoing=not incoming)
+
     def token(self,e):
         if self.c in EVM:
             bithumb.token(self,e)
@@ -347,7 +418,12 @@ class Engine:
         if e.get('snapshot'):
             path=receiver['path'] if receiver else b
         hop=min(6,hop)
-        reason=self.m.exclude(self.c,t,e['asset'],e.get('name',''))
+        event='event' in (ra|rb)
+        foreign=event and self.m.is_foreign(self.c,t,e['asset'])
+        if foreign:
+            reason=signals.exclude(self.m,self.c,t,e['asset'],e.get('name',''),allow_foreign=True)
+        else:
+            reason=self.m.exclude(self.c,t,e['asset'],e.get('name',''),allow_foreign=event)
         db.put(self.db,f'proof:{self.c}:{t}',{k:e.get(k,NA) for k in
             ('asset','name','decimals','supply','verified','ts','invalid','pair','price','liquidity','volume')})
         if not e.get('verified'):
@@ -357,7 +433,11 @@ class Engine:
         elif a==b or b==ZERO or (outgoing and not sweep and (b in self.blocked or e.get('router'))):
             reason='자체 이동·소각·일반 거래처'
         if reason:
+            if foreign:
+                reason=FOREIGN_REASON+' · '+reason
             return self.skip(e,'토큰 제외',reason,track,hop,path)
+        if foreign:
+            return self._foreign_event(e,'event' in rb,sweep,gas)
         if not e.get('snapshot') and a and a!=ZERO and inbound and prior and not outgoing:
             # Only an earlier, verified transfer from the same origin or declared cluster qualifies.
             cluster=self.labels.get('clusters',{})
@@ -375,8 +455,6 @@ class Engine:
         kind='잔액 관측' if e.get('snapshot') else ('미상장 Sweep' if sweep else '토큰 이동' if outgoing else '신규 입금')
         if not self.path(e,track,kind,hop,path,gas if sweep else (prior or parent)):
             return
-        if e.get('origin'):
-            db.put(self.db,'origin:'+self.key(e),e['origin'])
         if not e.get('snapshot') and b!=ZERO and not sweep and not rb&FUNDS and not e.get('dust'):
             if inbound or (eligible(e) and not e.get('router')):
                 if not previous or b not in previous['path'].split(' → '):
@@ -394,8 +472,13 @@ class Engine:
         grade,kind,reason=self.rank(e,sweep,kind)
         if sweep:
             reason+=f" · 가스 수신 {e['ts']-gas['ts']}초 뒤"
-        data=[e,track,grade,kind,holder,hop,path,reason]
-        start=self.recent(a,'','핫월렛 출금',e['ts']-900) if outgoing and self.c=='eth' else None
+        self._token_alert(e,track,grade,kind,holder,hop,path,reason,outgoing=outgoing)
+
+    def _token_alert(self,e,*fields,outgoing):
+        if e.get('origin'):
+            db.put(self.db,'origin:'+self.key(e),e['origin'])
+        data=[e,*fields]
+        start=self.recent(e['src'],'','핫월렛 출금',e['ts']-900) if outgoing and self.c=='eth' else None
         if start and D(start['amount'])==D('.12'):
             self.db.execute('INSERT OR IGNORE INTO pending VALUES(?,?,?,?,?)',
                             (self.key(e),self.c,e['ts'],start['ts']+900,pack(data)))
@@ -473,7 +556,12 @@ class Engine:
                     e=data[0]
                     if not self.m.ready:
                         continue
-                    if not self.m.exclude(self.c,e['token'],e['asset'],e.get('name','')):
+                    if data[3]==FOREIGN_SWEEP:
+                        allowed=('event' in self.roles(e['src']) and self.m.is_foreign(self.c,e['token'],e['asset'])
+                                 and not signals.exclude(self.m,self.c,e['token'],e['asset'],e.get('name',''),allow_foreign=True))
+                    else:
+                        allowed=not self.m.exclude(self.c,e['token'],e['asset'],e.get('name',''))
+                    if allowed:
                         self.alert(*data)
                     self.db.execute('DELETE FROM pending WHERE id=?',(p['id'],))
                 self.db.execute('INSERT OR REPLACE INTO blocks VALUES(?,?,?,?)',(self.c,block,block_hash,ts))

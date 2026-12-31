@@ -8,6 +8,7 @@ from . import db, markets, signals
 from .bridges import is_bridge
 from .config import NA, ZERO, now, kst, pack, setting, units, fmt
 from .engine import Engine, CEX, FUNDS
+from .intel_store import KRW_LABEL, krw_min_score, priority
 from .reverse_http import SlowHTTP, Paused, Unavailable
 from .reverse_sources import DATASETS, public, plan, staged, acquire
 from .scanner import integer, parse_logs
@@ -20,9 +21,19 @@ def source_id(clusters,a):
     tag=clusters.get(a)
     return ('cluster',tag) if isinstance(tag,str) and tag.strip() else ('address',a)
 
+def bulk_minimum(meta,minimum):
+    """A resumed run may tighten but never relax the original foreign-only floor."""
+    if meta.get('status')!='외화 전용':
+        return minimum
+    foreign=D(os.getenv('REVERSE_FOREIGN_MIN_USD') or '100000')
+    if not foreign.is_finite() or foreign<=0:
+        raise ValueError('REVERSE_FOREIGN_MIN_USD')
+    return max(minimum,foreign,D(meta.get('min_usd','0')))
+
 def find_pairs(logs,prior,meta,clusters,min_usd,blocked=()):
     """All comparisons are exact in token base units. Rows are [height, log, tx, from, to, raw, time]."""
     scale=10**meta['decimals']
+    min_usd=bulk_minimum(meta,min_usd)
     price=D(meta['price'])
     small=defaultdict(dict)
     tests=[]
@@ -108,8 +119,12 @@ def evidence(rpc,c,t,r,meta):
 def validate(rpc,m,meta,w,test,bulk,blocked,min_usd):
     c,t=meta['chain'],meta['token']
     n,_,_,a,b,raw,_=bulk
+    foreign=meta.get('status')=='외화 전용'
+    if foreign and (meta['asset'].upper() not in m.foreign_only or meta.get('intel_score',-1)<krw_min_score()):
+        return None,'외화 전용 마켓 또는 우선 점수 변경'
+    min_usd=bulk_minimum(meta,min_usd)
     if (any(x in blocked or is_bridge(c,x) for x in (a,b,test[3]))
-            or signals.exclude(m,c,t,meta['asset'],meta['name'])):
+            or signals.exclude(m,c,t,meta['asset'],meta['name'],allow_foreign=foreign)):
         return None,'거래소·라우터·제외 대상'
     heights=sorted({n,w['hi']})
     calls=[(method,[b,hex(h)])for h in heights for method in ('eth_getCode','eth_getTransactionCount')]
@@ -131,13 +146,15 @@ def validate(rpc,m,meta,w,test,bulk,blocked,min_usd):
         return None,'송신자 근거 부족'
     # Reprice at decision time by exact contract and reject a fresh identity or price mismatch.
     main.update(alpha=meta['alpha'])
-    m.decorate(rpc.http,c,main)
+    m.decorate(rpc.http,c,main,allow_foreign=foreign)
     if main.get('dex_error'):
         raise Unavailable('DEX 재검증 실패')
     if (main.get('identity_diff') or D(main.get('usd','0'))<min_usd
             or D(main.get('volume','0'))<=0 or D(main.get('liquidity','0'))<=0):
         return None,'시장성 재대조'
     total=fmt(D(tiny['amount'])+D(main['amount']))
+    if foreign:
+        main.update(status='외화 전용',watch_reason=KRW_LABEL,intel_score=meta['intel_score'],min_usd=fmt(min_usd))
     main.update(test=tiny['amount'],test_tx=tiny['tx'],test_sender=tiny['src'],test_ts=tiny['ts'],
                 test_block=tiny['block'],test_balances=tiny['balances'],sum=total,sender_basis=sender,
                 nonce=integer(profile[-1]),code=False,bulk=main['amount'],amount=total,
@@ -157,13 +174,17 @@ def register(eng,e):
         return 0
     path=e['src']+' → '+a
     eng.height=e['block']
-    eng.add(a,'reverse_watch',0,e['ts'],'T3 · 미귀속',path)
+    foreign=e.get('status')=='외화 전용'
+    title=KRW_LABEL if foreign else TITLE
+    eng.add(a,'reverse_watch',0,e['ts'],'T3 · '+KRW_LABEL if foreign else 'T3 · 미귀속',path)
     eng.db.execute('INSERT OR IGNORE INTO watched_tokens VALUES(?,?,?,?,?,?)',(c,a,t,0,path,e['ts']))
     eng.tokens.setdefault((a,t),dict(hop=0,path=path,ts=e['ts']))
-    eng.path(event,'T3',TITLE,0,path)
+    eng.path(event,'T3',title,0,path)
     grade='HIGH' if e['alpha']=='등록' and signals.has_market(e) else 'WATCH'
     reason=f"{e['test']} + {e['bulk']} = {e['sum']} · {e['sender_basis']} · 업비트 연결 미확인"
-    eng.alert(event,'T3',grade,TITLE,a,0,path,reason)
+    if foreign:
+        reason=KRW_LABEL+' · '+reason
+    eng.alert(event,'T3',grade,title,a,0,path,reason)
     return 1
 
 def process_token(conn,run,meta,w,m,rpc,min_usd):
@@ -247,10 +268,11 @@ def execute(conn,hours=None,limit=None,resume=False,http=None):
             raise Unavailable('기준 목록 미확인')
         rpcs={c:public(c,h) for c in DATASETS}
         if info is None:
-            from .intel_store import priority
             info=plan(h,m,rpcs,started,hours,limit,priority(conn))
             if not info['tokens']:
                 raise Unavailable('검증된 시장이 없음')
+            for item in info['tokens']:
+                item['min_usd']=fmt(bulk_minimum(item,minimum))
             with conn:
                 conn.execute('UPDATE reverse_runs SET plan=? WHERE id=?',(pack(info),run))
                 conn.executemany('INSERT INTO reverse_items(run,chain,token,symbol,rank,info) VALUES(?,?,?,?,?,?)',

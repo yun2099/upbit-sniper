@@ -25,6 +25,17 @@ DENY = {
 DEX = {'eth':'ethereum','arb':'arbitrum','op':'optimism','pol':'polygon','avax':'avalanche',
        'world':'worldchain','kaia':'kaia','linea':'linea','base':'base','bsc':'bsc',
        'solana':'solana','tron':'tron','bera':'berachain','zksync':'zksync','sei':'seiv2'}
+ALIASES = {
+    ('eth','0x4d7078ddd6ccfed2f85db5b7d3ff16828d378d48'):'AI',
+    ('eth','0xff20817765cb7f73d4bde2e66e067e58d11095c2'):'AMP2',
+    ('eth','0x8b7dde054be9d180c1be7fae0874697374a49832'):'PROS',
+    ('eth','0xa37eded373c5cdf88644db7c6b89f222e756afb2'):'DATA',
+    ('eth','0xb131f4a55907b10d1f0a50d8ab8fa09ec342cd74'):'MEME2',
+    ('eth','0x825459139c897d769339f295e962396c4f9e4a4d'):'GAME2',
+    ('eth','0x68749665ff8d2d112fa859aa293f07a622782f38'):'XAUT',
+    ('base','0x5b2193fdc451c1f847be09ca9d13a4bf60f8c86b'):'UP2',
+    ('kaia','0xd077a400968890eacc75cdc901f0356c943e4fdb'):'USDT',
+}
 
 
 def refresh(conn, http, force=False):
@@ -70,19 +81,39 @@ def clean(s):
     return ''.join(ch for ch in str(s or '') if not unicodedata.category(ch).startswith('C'))[:96] or NA
 
 
+def upbit_terms(markets, wallets, announced):
+    """A quote-market exception never overrides exchange warnings or notices."""
+    terms = {r['currency'].upper():r.get('message') or '출금 전용' for r in wallets
+             if r.get('wallet_state')=='withdraw_only' or
+             re.search(r'거래지원 종료|유의종목|에어드[롭랍]',r.get('message') or '')}
+    for row in markets:
+        if (row.get('market_warning')=='CAUTION' or (row.get('market_event') or {}).get('warning') is True):
+            terms[row['market'].split('-',1)[-1].upper()]='업비트 유의종목'
+    terms.update({s.upper():'거래지원 공지 '+str(i) for s,i in announced.items()})
+    return terms
+
+
 class Markets:
+    def set_upbit_markets(self, pairs):
+        pairs = [pair.upper() for pair in pairs]
+        self.markets = {p.split('-',1)[-1] for p in pairs}
+        self.krw = {p[4:] for p in pairs if p.startswith('KRW-')}
+        self.foreign_only = self.markets - self.krw
+
     def __init__(self, conn):
         from .chains import EVM
         def feed(k):
             return db.get(conn,'feed:'+k,[],ttl=max(FEEDS[k][1]*4,900))
-        self.bithumb = {r['market'].split('-')[-1].upper() for r in db.get(conn,'feed:bithumb',[],ttl=300)}
-        self.markets = {r['market'].split('-')[-1] for r in feed('markets')}
+        bt = [r['market'].upper() for r in db.get(conn,'feed:bithumb',[],ttl=300)]
+        self.bithumb = {p.split('-',1)[-1] for p in bt}
+        self.bithumb_krw = {p[4:] for p in bt if p.startswith('KRW-')}
+        self.bithumb_btc_only = self.bithumb - self.bithumb_krw
+        upbit = feed('markets')
+        self.set_upbit_markets(r['market'] for r in upbit)
         rows = feed('wallet')
         self.networks = {r['net_type']:r['network_name'] for r in feed('networks')}
         self.ready = bool(self.markets and rows and self.networks)
-        self.terms = {r['currency']:r.get('message') or '출금 전용' for r in rows
-                      if r.get('wallet_state')=='withdraw_only' or re.search(r'거래지원 종료|에어드[롭랍]',r.get('message') or '')}
-        self.terms.update({s:'거래지원 공지 '+str(i) for s,i in db.get(conn,'announced',{}).items()})
+        self.terms = upbit_terms(upbit,rows,db.get(conn,'announced',{}))
         self.rate = next((Decimal(str(v['trade_price'])) for v in feed('tick') if v['market']=='KRW-USDT'),None)
         self.custom = labels()
         self.deny = dict(DENY, **self.custom.get('denied_tokens',{}))
@@ -99,28 +130,28 @@ class Markets:
             if c and (c in ('solana','tron') or EVM_ADDR.fullmatch(a)):
                 self.alpha[(c,a if c in ('solana','tron') else a.lower())] = r
 
-    def exclude(self, c, token, symbol, name=''):
+    def is_foreign(self,c,token,symbol):
+        return symbol.upper() in self.foreign_only or ALIASES.get((c,token)) in self.foreign_only
+
+    def exclude(self, c, token, symbol, name='', *, allow_foreign=False):
         k = c+':'+token
         s = symbol.upper()
+        listed = self.krw if allow_foreign else self.markets
+        alias = ALIASES.get((c,token))
         if k in self.deny:
             return self.deny[k]
-        if c=='kaia' and token=='0xd077a400968890eacc75cdc901f0356c943e4fdb' and 'USDT' in self.markets:
+        if c=='kaia' and alias=='USDT' and alias in listed:
             return 'Kaia USDT 공식 계약 · 기지원'
         if suspicious(symbol):
             return '사칭·비표준 심볼 또는 메타데이터 미확인'
-        alias={'0x4d7078ddd6ccfed2f85db5b7d3ff16828d378d48':'AI',
-               '0xff20817765cb7f73d4bde2e66e067e58d11095c2':'AMP2',
-               '0x8b7dde054be9d180c1be7fae0874697374a49832':'PROS',
-               '0xa37eded373c5cdf88644db7c6b89f222e756afb2':'DATA',
-               '0xb131f4a55907b10d1f0a50d8ab8fa09ec342cd74':'MEME2',
-               '0x825459139c897d769339f295e962396c4f9e4a4d':'GAME2',
-               '0x68749665ff8d2d112fa859aa293f07a622782f38':'XAUT'}
-        if c=='base' and token=='0x5b2193fdc451c1f847be09ca9d13a4bf60f8c86b' and 'UP2' in self.markets:
+        if c=='base' and alias=='UP2' and alias in listed:
             return '업비트 거래지원 · Base Superform(UP2)'
-        if s in self.markets or (c=='eth' and alias.get(token) in self.markets):
+        if s in listed or alias in listed:
             return '업비트 거래지원 기호'
         if s in self.terms:
             return self.terms[s]
+        if alias in self.terms:
+            return self.terms[alias]
         if s in WRAPPED or re.search(r'\b(wrapped|bridged|staked)\b',name,re.I):
             return '래핑·브리지·스테이킹 자산'
         if re.search(r'https?://|www\.|\b(claim|visit)\b',name,re.I):
@@ -139,11 +170,12 @@ class Markets:
             for k in ('krw','usd','price'):
                 e.pop(k,None)
 
-    def decorate(self, http, c, e):
+    def decorate(self, http, c, e, *, allow_foreign=False):
         token = e['token']
         a = self.alpha.get((c,token))
         e['alpha'] = ('오프라인' if a.get('offline') else '등록') if a else ('미등록' if self.alpha_ok else NA)
-        if not self.ready or not e.get('verified') or self.exclude(c,token,e['asset'],e.get('name','')):
+        if not self.ready or not e.get('verified') or self.exclude(
+                c,token,e['asset'],e.get('name',''),allow_foreign=allow_foreign):
             return
         try:
             v = http.request('https://api.dexscreener.com/latest/dex/tokens/'+quote(token,safe=''))

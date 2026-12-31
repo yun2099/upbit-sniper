@@ -310,7 +310,7 @@ def _early_tables(db, stage):
     sqls={
         'reverse_scan':REVERSE_SQL+" ORDER BY rank",
         'reverse_watch':"""SELECT w.*,a.symbol,a.amount,a.grade AS initial_grade,a.tx,'T3' AS track,
-             a.detail FROM reverse_watch w JOIN alerts a ON w.alert=a.id ORDER BY w.ts DESC""",
+             a.kind,a.reason,a.detail FROM reverse_watch w JOIN alerts a ON w.alert=a.id ORDER BY w.ts DESC""",
         'solana_ata':"""SELECT account,tx,slot,ts,owner,mint,payer AS feePayer,source,status,
              'Solana ATA' AS kind,'T2' AS track,event AS detail FROM sol_ata ORDER BY slot DESC"""
     }

@@ -17,6 +17,7 @@ PHISH = re.compile(r'claim|t\.me|https?|www\.|voucher|airdrop|reward|discord\.gg
 
 def reject(m, chain, e):
     """Require an actual block proof, including a positive change at the recipient."""
+    e.pop('bithumb_btc_only',None)
     token, src, dst = e['token'], e['src'], e['dst']
     asset, name = e.get('asset') or '', e.get('name') or ''
     if (not EVM_ADDR.fullmatch(token) or token == ZERO or src in (dst, ZERO)
@@ -33,7 +34,7 @@ def reject(m, chain, e):
     listed = getattr(m, 'bithumb', None)
     if not listed:
         return '빗썸 공식 마켓 미확인'
-    if asset.upper() in listed:
+    if asset.upper() in getattr(m, 'bithumb_krw', listed):
         return '빗썸 기상장'
     try:
         dec = e['decimals']
@@ -46,6 +47,8 @@ def reject(m, chain, e):
             return '잔액 변화와 전송 수량 불일치'
     except (KeyError, ValueError, InvalidOperation, TypeError, OverflowError):
         return '잔액·공급량 미확인'
+    if asset.upper() in getattr(m, 'bithumb_btc_only', set()):
+        e['bithumb_btc_only'] = True
     return ''
 
 
@@ -65,10 +68,11 @@ def token(eng, e):
         return
     amt, ts = D(e['amount']), e['ts']
     e = dict(e,upbit_listed=(e['asset'].upper() in eng.m.markets if eng.m.ready else NA))
+    market = '빗썸 BTC 기상장 · KRW 미상장' if e.get('bithumb_btc_only') else '빗썸 미상장'
     if not eng.path(e,'BT','빗썸 검증 입금',1,path):
         return
     if EVENT not in rb:
-        eng.alert(e,'BT','WATCH','빗썸 교체 후보 지갑 입금',b,1,path,'교체 후보 · 운영 미확정')
+        eng.alert(e,'BT','WATCH','빗썸 교체 후보 지갑 입금',b,1,path,f'{market} · 교체 후보 · 운영 미확정')
         return
     cluster = eng.labels.get('clusters',{}).get(a)
     source = 'group:'+cluster if isinstance(cluster,str) and cluster.strip() else 'addr:'+a
@@ -85,7 +89,7 @@ def token(eng, e):
         if test+bulk >= BULK_MIN:
             eng.db.execute('DELETE FROM bithumb_tests WHERE chain=? AND address=? AND token=? AND sender=?',key)
             eng.alert(e,'BT','CRITICAL','빗썸 테스트 + 본물량',b,1,path,
-                      f"{fmt(test)} + {fmt(bulk)} = {fmt(test+bulk)} · 동일 송신처 30일 이내",
+                      f"{market} · {fmt(test)} + {fmt(bulk)} = {fmt(test+bulk)} · 동일 송신처 30일 이내",
                       dict(e,block=eng.height,test_tx=pending['tx'],test_ts=pending['ts'],
                            test=fmt(test),bulk=fmt(bulk),total=fmt(test+bulk)))
         else:
@@ -96,10 +100,10 @@ def token(eng, e):
         eng.db.execute('INSERT OR REPLACE INTO bithumb_tests VALUES(?,?,?,?,?,?,?,?)',
                        (*key,ts,e['tx'],fmt(amt),'0'))
         eng.alert(e,'BT','HIGH','빗썸 단독 테스트 의심',b,1,path,
-                  '빗썸 미상장 · 블록 전후 잔액·공급량 검증 · 단독 입금')
+                  f'{market} · 블록 전후 잔액·공급량 검증 · 단독 입금')
     elif amt >= BULK_MIN:
         eng.alert(e,'BT','HIGH','빗썸 단발 대량 입금 의심',b,1,path,
-                  '빗썸 미상장 · 블록 전후 잔액·공급량 검증 · 동일 송신처의 30일 내 선행 테스트 없음')
+                  f'{market} · 블록 전후 잔액·공급량 검증 · 동일 송신처의 30일 내 선행 테스트 없음')
 
 
 def native_limits(chain):

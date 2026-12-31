@@ -12,7 +12,7 @@ def past_markets():
     # Conservative symbol veto, including closed individual markets. Values are notice IDs.
     return json.loads((ROOT/'closed_markets.json').read_text(encoding='utf-8'))
 
-def exclude(m, c, token, symbol, name=''):
+def exclude(m, c, token, symbol, name='', *, allow_foreign=False):
     if not m.ready:
         return '시장 기준 미확인'
     if suspicious(symbol):
@@ -22,7 +22,7 @@ def exclude(m, c, token, symbol, name=''):
         return 'Alpha 오프라인'
     if item and (item.get('symbol') or '').upper()!=symbol.upper():
         return '동일 계약의 Alpha 기호 불일치'
-    why=m.exclude(c,token,symbol,name)
+    why=m.exclude(c,token,symbol,name,allow_foreign=allow_foreign)
     if why:
         return why
     symbol=symbol.upper()

@@ -9,6 +9,7 @@ import zlib
 from . import markets, signals
 from .chains import EVM
 from .config import EVM_ADDR, NA, ZERO, pack
+from .intel_store import krw_min_score
 from .providers import RPC
 from .reverse_http import Unavailable
 from .scanner import integer
@@ -89,16 +90,26 @@ def shortlist(m,priority=()):
             raise ValueError('수동 관찰 계약 형식')
         item=wanted.setdefault((c,t),dict(r))
         item['manual']=True
+    # Only a matching T4 contract may admit a listed BTC/USDT symbol. Ignore
+    # status/score fields supplied by Alpha or the local manual watch list.
+    for item in wanted.values():
+        item.update(status='미상장',intel_score=0)
     for row in priority:
         c,t=row['chain'],row['token'].lower()
         if c not in DATASETS or not EVM_ADDR.fullmatch(t):
             continue
+        status=row.get('status','미상장')
+        if status=='외화 전용':
+            if row['score']<krw_min_score() or row['symbol'].upper() not in m.foreign_only:
+                continue
+        elif status!='미상장':
+            continue
         item=wanted.setdefault((c,t),dict(row,manual=False))
         if row['symbol'].upper()==item.get('symbol','').upper():
-            item['intel_score']=row['score']
+            item.update(intel_score=row['score'],status=status)
     for (c,t),r in wanted.items():
         sym=r.get('symbol','')
-        if t!=ZERO and not signals.exclude(m,c,t,sym,r.get('name') or ''):
+        if t!=ZERO and not signals.exclude(m,c,t,sym,r.get('name') or '',allow_foreign=r['status']=='외화 전용'):
             yield c,t,r
 
 def prices(http,c,tokens):
@@ -148,10 +159,11 @@ def plan(http,m,rpcs,started,hours,limit,priority=()):
             symbol=data['asset']
             if (not symbol or symbol.upper()!=r['symbol'].upper() or symbol.upper()!=q['dex_symbol'].upper()
                     or data['decimals'] is None or data['decimals']>77 or not int(data['supply_raw'] or 0)
-                    or signals.exclude(m,c,t,symbol,data['name'])):
+                    or signals.exclude(m,c,t,symbol,data['name'],allow_foreign=r['status']=='외화 전용')):
                 rejected['contract']+=1
                 continue
-            item=dict(data,chain=c,token=t,manual=r['manual'],intel_score=r.get('intel_score',0),alpha='등록' if (c,t) in m.alpha else '미등록',**q)
+            item=dict(data,chain=c,token=t,manual=r['manual'],intel_score=r['intel_score'],
+                      status=r['status'],alpha='등록' if (c,t) in m.alpha else '미등록',**q)
             m.check_identity(c,item)
             if item.get('identity_diff'):
                 rejected['identity']+=1

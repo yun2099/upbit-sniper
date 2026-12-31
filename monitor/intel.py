@@ -5,9 +5,9 @@ from . import signals
 from . import intel_circulation as cir
 from . import intel_exchanges as ex
 from . import intel_governance as gov
-from .config import NA, kst, setting, pack
+from .config import EVM_ADDR, NA, ZERO, kst, setting, pack
 from .intel_http import HTTP
-from .intel_store import Store, min_score, publish, priority
+from .intel_store import Store, krw_min_score, min_score, publish, priority
 from .reverse_sources import DATASETS
 
 MODULES = ('circulation','governance','exchanges')
@@ -24,24 +24,29 @@ def score_rows(store,rows):
 
 
 def validate(row,m):
-    if row['status']!='미상장':
-        return 'BTC·USDT 기상장'
-    if not row['token']:
+    foreign = row['status']=='외화 전용'
+    if foreign:
+        if row['symbol'] not in m.foreign_only:
+            return '외화 전용 마켓 상태 불일치'
+    elif row['status']!='미상장':
+        return '미상장 대상 아님'
+    if not EVM_ADDR.fullmatch(row['token'] or '') or row['token']==ZERO:
         return '계약 미확인'
     if row['chain'] not in DATASETS:
         return 'T3 지원 범위 밖'
     if row.get('identity')=='식별 보류':
         return '동일 기호 · 식별 보류'
     md = row.get('onchain',{})
-    if (md.get('asset','').upper()!=row['symbol'] or not isinstance(md.get('decimals'),int)
-            or md['decimals']>77 or not int(md.get('supply_raw') or 0)):
+    if ((md.get('asset') or '').upper()!=row['symbol'] or type(md.get('decimals')) is not int
+            or not 0<=md['decimals']<=77 or not str(md.get('supply_raw')).isdecimal()
+            or int(md['supply_raw'])<=0):
         return '계약 정보 미확인 또는 불일치'
-    why = signals.exclude(m,row['chain'],row['token'],row['symbol'],md.get('name',''))
+    why = signals.exclude(m,row['chain'],row['token'],row['symbol'],md.get('name',''),allow_foreign=foreign)
     if why:
         return why
     if row.get('identity')=='단일 기호 · 재검증 필요' and cir.norm(md.get('name',''))!=cir.norm(row['name']):
         return '명칭 미확인'
-    if row['score']<min_score():
+    if row['score']<(krw_min_score() if foreign else min_score()):
         return '점수 미달'
     return ''
 
@@ -61,19 +66,23 @@ def finalize(store,http,m,rows):
                 x.update(onchain=md[x['token']],block=block)
         except (KeyError,ValueError,TypeError,RuntimeError,ArithmeticError):
             blocks[c] = NA
-    store.stats.update(blocks=blocks,contracts=sum(map(len,by_chain.values())),min_score=min_score())
+    store.stats.update(blocks=blocks,contracts=sum(map(len,by_chain.values())),
+                       min_score=min_score(),krw_min_score=krw_min_score())
+    selected = 0
     for i,x in enumerate(rows,1):
         reason = validate(x,m)
-        if not reason:
+        eligible = not reason
+        if eligible:
             x['dex'] = gov.quote(http,x['chain'],x['token'])
+            reason = 'T3 원화 승격 우선 재검증' if x['status']=='외화 전용' else 'T3 우선 재검증'
+            selected += 1
         venues = ' · '.join(ex.NAMES[k] for k in x['venues'])
         with store.conn:
             values = (store.run,store.started,i,'T4',x['chain'],x['symbol'],x['name'],x['status'],
-                      venues,x['base_score'],x['score'],x['token'],int(not reason),reason or 'T3 우선 재검증',pack(x))
+                      venues,x['base_score'],x['score'],x['token'],int(eligible),reason,pack(x))
             store.conn.execute('INSERT INTO intel_watchlist_rank VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                                tuple(map(store.safe,values)))
-    store.stats.update(watch=len(rows),unlisted=sum(x['status']=='미상장' for x in rows),
-                       priority=sum(not validate(x,m) for x in rows))
+    store.stats.update(watch=len(rows),unlisted=sum(x['status']=='미상장' for x in rows),priority=selected)
 
 
 def execute(conn,modules=MODULES):

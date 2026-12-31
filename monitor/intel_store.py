@@ -29,11 +29,16 @@ CREATE TABLE IF NOT EXISTS intel_watchlist_rank(
  reason TEXT,detail TEXT,PRIMARY KEY(run,rank));
 """
 MIN_SCORE = 55
+KRW_LABEL = '원화 승격 후보(외화 전용)'
 
 
 def min_score():
     # CLI loads .env after importing this module.
     return setting('INTEL_MIN_SCORE', MIN_SCORE, 0)
+
+
+def krw_min_score():
+    return setting('INTEL_KRW_MIN_SCORE', 80, 0)
 
 
 KEY = re.compile(r'(?:_KEY|_TOKEN|_SECRET|PASSWORD|WEBHOOK_URL|RPC_URL|CHAT_ID)$')
@@ -122,9 +127,10 @@ LATEST = """SELECT max(run) FROM intel_watchlist_rank JOIN intel_runs ON id=run
 
 def priority(conn, fresh=True):
     # A tighter cutoff can veto existing rows. A lower one needs a new validation.
-    minimum = min_score()
-    rows = conn.execute(f"""SELECT run,ts,chain,token,symbol,name,score FROM intel_watchlist_rank
-            WHERE run=({LATEST}) AND priority=1 AND score>=? ORDER BY rank""",(minimum,))
+    rows = conn.execute(f"""SELECT run,ts,chain,token,symbol,name,score,status FROM intel_watchlist_rank
+            WHERE run=({LATEST}) AND priority=1
+              AND ((status='미상장' AND score>=?) OR (status='외화 전용' AND score>=?))
+            ORDER BY rank""",(min_score(),krw_min_score()))
     return [dict(r,kst=kst(r['ts'])) for r in rows if EVM_ADDR.fullmatch(r['token'])
             and (not fresh or 0<=now()-r['ts']<=7*86400)]
 

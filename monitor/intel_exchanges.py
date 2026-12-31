@@ -266,11 +266,9 @@ def collect(store,http,full,watch):
                 page_snapshot(store,k,r,listed)
     # Isolate T4 metadata from the live scanner's TTL, API credentials and delivery queue.
     m = markets.Markets(store.conn)
-    m.markets = listed
+    m.set_upbit_markets(feeds.get('markets',{}))
     m.ready = bool(listed and feeds.get('wallet') and feeds.get('networks'))
-    m.terms = {x['currency']:'지원 종료·에어드롭' for x in raw.get('wallet',[]) if
-               x.get('wallet_state')=='withdraw_only' or re.search('거래지원 종료|에어드[롭랍]',x.get('message') or '')}
-    m.terms.update(db.get(store.conn,'announced',{}))
+    m.terms = markets.upbit_terms(raw.get('markets',[]),raw.get('wallet',[]),db.get(store.conn,'announced',{}))
     for title in feeds.get('notice',{}).values():
         if re.search('신규 거래지원|거래지원 종료|에어드[롭랍]',title):
             for s in re.findall(r'\(([A-Z0-9]{2,16})\)',title):
