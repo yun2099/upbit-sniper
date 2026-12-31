@@ -36,9 +36,19 @@ python3 -m monitor --daemon --chains eth,bsc,base,arb,op,pol,avax,world,linea,ka
 
 첫 실행은 체인별 확정 대기 구간을 제외한 최신 블록부터 시작합니다. 중지하려면 Ctrl+C를 누르세요. 재시작하면 저장된 커서 다음 블록부터 이어갑니다. 같은 DB에서 `--once`와 `--daemon`을 동시에 실행할 수 없습니다.
 
+밀린 구간을 건너뛰고 최신 확정 블록부터 감시하려면 다음 명령을 실행하세요.
+
+```sh
+python3 -m monitor --daemon --from-latest
+```
+
+`--from-latest`는 `--once`와 `--daemon`에서만 사용할 수 있습니다. 시작할 때 체인별로 한 번 적용하며, 건너뛴 블록은 자동으로 다시 검사하지 않습니다. 모든 블록을 이어서 확인하려면 이 옵션을 생략하세요.
+
 빗썸 교체 감시는 선택한 EVM 체인에서 작동합니다. 전체 기본 범위를 사용하려면 `--chains` 옵션을 생략하세요. [체인별 가스 지급액과 교체 기준](monitor/README.md#bt--빗썸-이벤트-지갑)을 확인할 수 있습니다.
 
 업비트 Solana에는 USDGO·POPCAT 집금처 4곳, 공동 서명 수수료 지급원 3곳, 관찰용 중계자 1곳을 추가했습니다. [시드별 근거 거래](reports/new_seeds_added_20261231.csv)와 [온체인 조사 보고서](reports/upbit_bithumb_action_report_20261231.md)는 조사 당시의 기록입니다. HTML, DB, 실행 중 생성되는 내보내기 파일은 로컬에만 보관합니다.
+
+Solana ATA 검사에서는 본인 서명(`direct`)과 등록 운영 시드가 서명하고 렌트를 부담한 대납(`sponsored`)을 구분합니다. 대납 거래는 새 소유자가 시드 목록에 없어도 감지합니다. 외부 주소가 비용을 부담하거나 기상장 민트로 확인되면 경보에서 제외합니다.
 
 ### 수동 사전 인텔리전스
 

@@ -43,6 +43,10 @@ def reason(exc):
 
 
 def show_result(conn,c,http,head,status,err,details):
+    # Later polls replace the live status, but must not hide the last intentional gap.
+    gap=db.get(conn,'restart_gap:'+c)
+    if gap:
+        details=' · '.join(filter(None,(details,gap)))
     with conn:
         conn.execute("""UPDATE chains SET ts=?,head=coalesce(?,head),status=?,
               requests=requests+?,failures=failures+?,error=?,details=? WHERE chain=?""",
@@ -51,7 +55,7 @@ def show_result(conn,c,http,head,status,err,details):
     return (c,status,head,cursor,http.requests,http.failures,http.waits,err,details)
 
 
-def scan_chain(path,c,m,initial,batch,aux=True):
+def scan_chain(path,c,m,initial,batch,aux=True,from_latest=False):
     conn=db.connect(path,initialize=False)
     http=HTTP()
     head=None
@@ -82,12 +86,24 @@ def scan_chain(path,c,m,initial,batch,aux=True):
                     db.put(conn,'start:'+c,start)
         else:
             start=old+1
-        end=min(tip,start+batch-1)
         if not m.ready:
             raise RuntimeError('업비트 기준 목록 미확인 · 체크포인트 유지')
-        if end<start-1:
+        if tip<start-1:
             raise RuntimeError('RPC 높이가 체크포인트보다 낮음')
         eng=Engine(conn,c,m)
+        latest=max(1,tip-initial+1)
+        if from_latest and latest>start:
+            gap=f'재시작 미조사 {start}~{latest-1} ({latest-start}블록) · {kst()} KST'
+            # Commit the gap and the predecessor together. The normal block
+            # writer still requires every subsequent block to be consecutive.
+            with conn:
+                changed=conn.execute('UPDATE chains SET cursor=?,details=? WHERE chain=? AND cursor IS ?',
+                                     (latest-1,gap,c,old))
+                if not changed.rowcount:
+                    raise RuntimeError('재시작 중 체크포인트 변경 · 이동 중단')
+                db.put(conn,'restart_gap:'+c,gap)
+            start=latest
+        end=min(tip,start+batch-1)
         if start<=end:
             if rpc:
                 evm_range(rpc,eng,start,end)
@@ -166,12 +182,12 @@ def log_result(r):
     print(f'{c:14} {status:12} head={head} cursor={cursor} http={requests} fail={errors} wait={waits} {details} {err}',flush=True)
 
 
-def once(path,conn,chains,initial,batch):
+def once(path,conn,chains,initial,batch,from_latest=False):
     index_controls(conn)
     m=refresh(conn,True)
     results=[]
     with cf.ThreadPoolExecutor(setting('WORKERS',6,1,16)) as pool:
-        jobs=[pool.submit(scan_chain,path,c,m,initial,batch) for c in chains]
+        jobs=[pool.submit(scan_chain,path,c,m,initial,batch,from_latest=from_latest) for c in chains]
         for job in cf.as_completed(jobs):
             r=job.result()
             results.append(r)
@@ -187,13 +203,16 @@ def once(path,conn,chains,initial,batch):
     return int(not m.ready or not any(r[1] not in ('error','unsupported') for r in results))
 
 
-def daemon(path,conn,chains,initial,batch):
+def daemon(path,conn,chains,initial,batch,from_latest=False):
     stop=threading.Event()
     for sig in (signal.SIGTERM,signal.SIGINT):
         signal.signal(sig,lambda *_:stop.set())
     index_controls(conn)
     m=refresh(conn,True)
     due={c:0 for c in chains}
+    # Remember reference readiness at submission, even if a refresh finishes
+    # before the job. Consume the option once per chain on its first usable head.
+    pending_latest=dict.fromkeys(chains,False) if from_latest else {}
     aux={c:0 for c in chains if c in INDEX+('bsc',)}
     running={}
     update=time.monotonic()+60
@@ -220,6 +239,8 @@ def daemon(path,conn,chains,initial,batch):
                         c=key.split('/')[1]
                         aux[c]=t+(120 if r else (2 if c=='bsc' else 15))
                     else:
+                        if pending_latest.get(key) and r[2]:
+                            del pending_latest[key]
                         log_result(r)
                         target=EVM.get(key,{}).get('interval',{'solana':1,'xrp':4,'tron':3}.get(key,300))
                         if r[1]=='error':
@@ -236,7 +257,10 @@ def daemon(path,conn,chains,initial,batch):
             for c in chains:
                 if due[c]<=t and c not in running:
                     p=high if c in CORE+NATIVE else low
-                    running[c]=p.submit(scan_chain,path,c,m,initial,batch,False)
+                    if c in pending_latest:
+                        pending_latest[c]=m.ready
+                    running[c]=p.submit(scan_chain,path,c,m,initial,batch,aux=False,
+                                        from_latest=pending_latest.get(c,False))
                     due[c]=t
                 if c in aux and aux[c]<=t and 'inventory/'+c not in running:
                     running['inventory/'+c]=bg.submit(inventory_worker,path,c,m)

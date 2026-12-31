@@ -6,10 +6,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from monitor import ata, dashboard, db, markets, other
+from monitor import ata, ata_check, dashboard, db, markets, other
 from monitor.engine import Engine
 
 HOT='SeedOwner'
+GAS='OperatingGas'
 NEW='LowActivity'
 OTHER='AnotherPayer'
 MINT='SyntheticMint'
@@ -66,6 +67,7 @@ class AccountTest(unittest.TestCase):
         self.conn=db.connect(self.path);self.addCleanup(self.conn.close)
         with self.conn as q:
             db.add(q,'solana','hot',HOT,'test')
+            db.add(q,'solana','gas',GAS,'test')
             db.put(q,'feed:markets',[{'market':'KRW-USDT'}])
             db.put(q,'feed:wallet',[{'currency':'USDT'}])
             db.put(q,'feed:networks',[dict(net_type='SOL',network_name='Solana')])
@@ -93,6 +95,91 @@ class AccountTest(unittest.TestCase):
             event=self.run_event(tx=str(i),**opts)
             self.assertEqual(event['ata_status'],'third_party')
         self.assertEqual(self.grades(),['IGNORED']*3)
+    def test_sponsored_operating_owner(self):
+        for i,price in enumerate((True,False)):
+            e=self.run_event(Client(price=price),payer=GAS,tx=str(i))
+            self.assertEqual(e['ata_status'],'sponsored')
+        self.assertEqual(self.grades(),['CRITICAL','HIGH'])
+        row=self.conn.execute('SELECT wallet,hop,path,reason FROM alerts LIMIT 1').fetchone()
+        self.assertEqual(tuple(row),(HOT,0,f'{GAS} → {HOT} → {ACCOUNT}',
+                                    '등록 운영 시드 대납 서명 및 렌트 부담 · 신규 미상장 민트 계정'))
+
+    def test_sponsored_unwatched_owner_by_payer_alone(self):
+        for i,kind in enumerate(('create','createIdempotent',None)):
+            doc=opening(owner=NEW,payer=GAS,kind=kind,pid=TOKEN22,tx=str(i),inner=bool(kind))
+            client=Client(TOKEN22)
+            self.assertEqual(other.solana_events(client,'',10,{HOT},doc),[])
+            e,=other.solana_events(client,'',10,{GAS},doc)
+            ata.enrich(client,self.m,e)
+            self.eng.process([e],10,123,checkpoint=False)
+            self.assertEqual(e['ata_status'],'sponsored')
+        self.assertEqual(self.grades(),['HIGH']*3)
+        for row in self.conn.execute('SELECT wallet,hop,path,reason FROM alerts'):
+            self.assertEqual(tuple(row)[:3],(NEW,1,f'{GAS} → {NEW} → {ACCOUNT}'))
+            self.assertTrue(row['reason'].endswith('(소유자 미등록)'))
+        self.assertFalse(self.eng.roles(NEW)&ata.HOT)
+
+    def test_sponsored_requires_signature_new_account_and_verified_unlisted_mint(self):
+        e=self.run_event(payer=GAS,signer=False,tx='unsigned')
+        self.assertEqual(e['ata_status'],'unknown')
+        for override in (dict(fee_signer=1),dict(fee_signer=True,created=False),
+                         dict(fee_signer=True,verified=False),dict(fee_signer=True,identity_diff=True)):
+            self.assertEqual(ata.decide(self.eng,dict(e,**override))[:2],('unknown','IGNORED'))
+        self.run_event(payer=GAS,existing=True,tx='existing')
+        self.m.markets.add('SPOT')
+        self.assertEqual(self.run_event(payer=GAS,tx='listed')['ata_status'],'excluded')
+        self.assertEqual(self.grades(),['IGNORED']*3)
+
+    def test_sponsored_source_must_be_payer_and_no_external_cpi(self):
+        self.assertEqual(self.run_event(payer=GAS,source=HOT,tx='wrong')['ata_status'],'third_party')
+        for source,status in ((OTHER,'third_party'),(HOT,'sponsored')):
+            doc=opening(payer=GAS,tx=source)
+            nested=doc['transactions'][0]['meta']['innerInstructions'][0]['instructions']
+            nested.append(instruction(other._SYSTEM,'transfer',source=source,destination=ACCOUNT,lamports=1000))
+            events=self.decode(doc,Client())
+            self.eng.process(events,10,123,checkpoint=False)
+            self.assertEqual(events[0]['ata_status'],status)
+            self.assertEqual(set(events[0]['sources']),{source,GAS})
+        self.assertEqual(self.grades(),['IGNORED','IGNORED','CRITICAL'])
+
+    def test_unregistered_payer_cannot_sponsor_even_with_watched_role(self):
+        self.eng.add(OTHER,'observe',1,100,'test',OTHER)
+        self.assertEqual(self.run_event(payer=OTHER)['ata_status'],'third_party')
+        self.assertEqual(self.grades(),['IGNORED'])
+
+    def test_signature_audit_counts_sponsored_separately(self):
+        class AuditClient(Client):
+            requests=failures=0
+            buckets={}
+            status_counts={}
+            def request(self,url,body=None,**kwargs):
+                method=body and body['method']
+                if method=='getSlot':
+                    return dict(result=10)
+                if method=='getSignaturesForAddress':
+                    return dict(result=[dict(signature=body['params'][0],slot=10,blockTime=123)])
+                if method=='getTransaction':
+                    payer=body['params'][0]
+                    doc=opening(payer=payer,owner=NEW if payer==GAS else HOT,tx=payer)
+                    return dict(result=dict(doc['transactions'][0],slot=10,blockTime=123))
+                return super().request(url,body,**kwargs)
+        with patch.object(ata_check,'HTTP',AuditClient), patch.object(markets,'refresh',return_value=(self.m,[])), \
+                patch('builtins.print'):
+            self.assertEqual(ata_check.check(self.conn),0)
+        info=self.conn.execute("SELECT info FROM jobs WHERE task='Solana ATA'").fetchone()[0]
+        self.assertIn('본인 서명 미상장 1',info)
+        self.assertIn('대납 서명 미상장 1',info)
+        summary=dict(dashboard._summary(self.conn)['early'])['Solana ATA']
+        self.assertIn('본인 서명 미상장 1건',summary)
+        self.assertIn('대납 서명 미상장 1건',summary)
+
+    def test_legacy_audit_is_distinct_from_zero_sponsored_openings(self):
+        sample=dict(end=123,seeds=2,transactions=3,counts={})
+        for counts,expected in (({},'미집계'),({'sponsored':0},'0건')):
+            db.put(self.conn,'ata_check',dict(sample,counts=counts))
+            summary=dict(dashboard._summary(self.conn)['early'])['Solana ATA']
+            self.assertIn('대납 서명 미상장 '+expected,summary)
+
     def test_direct_spl_and_token_2022(self):
         for i,pid in enumerate([TOKEN,TOKEN22]):
             e=self.run_event(pid=pid,kind='createIdempotent',tx='test'+str(i),inner=bool(i),raw='1230000')

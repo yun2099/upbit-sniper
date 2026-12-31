@@ -238,7 +238,11 @@ def _summary(db):
         if check:
             info=json.loads(check[0])
             a=info['counts']
-            early.append(['Solana ATA',f"{_kst(info['end'])} 기준 {info['seeds']}개 시드 · 확정 거래 {info['transactions']}건 · 제3자 신규 {a.get('third_party_new',0)}건 · 직접 개설 미상장 {a.get('direct',0)}건 · 기존 계정 {a.get('existing',0)}건"])
+            sponsored=f"{a['sponsored']}건" if 'sponsored' in a else '미집계'
+            early.append(['Solana ATA',
+                          f"{_kst(info['end'])} 기준 {info['seeds']}개 시드 · 확정 거래 {info['transactions']}건 · "
+                          f"제3자 신규 {a.get('third_party_new',0)}건 · 본인 서명 미상장 {a.get('direct',0)}건 · "
+                          f"대납 서명 미상장 {sponsored} · 기존 계정 {a.get('existing',0)}건"])
     return {
         "early":early,
         "case": case, "jobs": jobs, "kst": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),

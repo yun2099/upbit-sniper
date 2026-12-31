@@ -297,6 +297,7 @@ def _new_token_accounts(record, ordered, addresses, pre, post, ts):
     signer=bool(signer and tx['signatures'][0] and tx['signatures'][0]!='1'*64)
     records={}
     funding={}
+    creators={}
     for idx,inst in enumerate(ordered):
         parsed=inst.get('parsed')
         if not isinstance(parsed,dict):
@@ -306,6 +307,8 @@ def _new_token_accounts(record, ordered, addresses, pre, post, ts):
         pid=inst.get('programId')
         if pid==_SYSTEM:
             target=info.get('newAccount') if kind in ('createAccount','createAccountWithSeed') else None
+            if target and info.get('source'):
+                creators.setdefault(target,set()).add(info['source'])
             if kind in ('transfer','transferWithSeed') and int(info.get('lamports',0))>0:
                 target=info.get('destination')
             if target and info.get('source'):
@@ -340,10 +343,13 @@ def _new_token_accounts(record, ordered, addresses, pre, post, ts):
     result=[]
     for account,r in records.items():
         owner,mint=r['owner'],r['mint']
-        if owner not in addresses:
+        if owner not in addresses and payer not in addresses:
             continue
         sources=r['payers']|funding.get(account,set())
-        source=next(iter(sources)) if len(sources)==1 else NA
+        # An owner top-up must not obscure the actual creator. Keep every
+        # transfer source for the separate third-party funding veto.
+        rent_sources=r['payers']|creators.get(account,set()) or sources
+        source=next(iter(rent_sources)) if len(rent_sources)==1 else NA
         after=post.get(account)
         present=bool(after and after[:2]==(owner,mint))
         # Successful idempotent on an existing account is NOT evidence of a new slot.

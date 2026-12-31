@@ -35,9 +35,13 @@ def main():
     p.add_argument('--snapshot',help='1회 조사 결과 YYYYMMDD 또는 YYYYMMDD_alchemy · --export 전용')
     p.add_argument('--port',type=int,default=8080)
     p.add_argument('--chains',help='쉼표 구분. 예: eth,base,bsc,solana')
+    p.add_argument('--from-latest',action='store_true',
+                   help='--once/--daemon 시작 시 최신 확정 블록 기준으로 --initial-blocks 범위 이전의 미처리 구간을 건너뜀')
     p.add_argument('--initial-blocks',type=int,default=setting('INITIAL_BLOCKS',1))
     p.add_argument('--max-blocks',type=int,default=setting('MAX_BLOCKS',32,1,4096))
     args=p.parse_args()
+    if args.from_latest and not (args.once or args.daemon):
+        p.error('--from-latest는 --once 또는 --daemon 전용')
     if args.modules is not None and not args.intel_scan:
         p.error('--modules는 --intel-scan 전용')
     if args.intel_scan:
@@ -145,7 +149,8 @@ def main():
                 fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:
                 p.error('동일한 DB로 스캐너가 이미 실행 중입니다.')
-            return (runner.once if args.once else runner.daemon)(path,conn,chains,args.initial_blocks,args.max_blocks)
+            return (runner.once if args.once else runner.daemon)(
+                path,conn,chains,args.initial_blocks,args.max_blocks,from_latest=args.from_latest)
 
 
 if __name__=='__main__':

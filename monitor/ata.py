@@ -1,4 +1,4 @@
-"""Finalized SPL token-account openings. Attribution requires the same signer and rent source."""
+"""Finalized SPL openings funded by the signing owner or a registered operating seed."""
 from decimal import Decimal as D
 import json
 from urllib.parse import quote
@@ -53,29 +53,39 @@ def funded(eng,e):
 
 def decide(eng,e):
     owner=e['owner']
+    payer=e['feePayer']
+    payer_seed=bool(eng.roles(payer)&HOT)
+    sponsored=payer!=owner and payer_seed
     direct=bool(eng.roles(owner)&HOT)
-    recipients=eng.db.execute('SELECT * FROM sol_funds WHERE address=? AND slot<=? AND ts<=?',
-                              (owner,eng.height,e['ts'])).fetchone()
+    recipients=None
     path=owner+' → '+e['account']
-    if not direct and recipients:
-        path=recipients['src']+' → '+path
-        e['funding']=dict(recipients)
+    if sponsored:
+        path=payer+' → '+path
+    elif not direct:
+        recipients=eng.db.execute('SELECT * FROM sol_funds WHERE address=? AND slot<=? AND ts<=?',
+                                  (owner,eng.height,e['ts'])).fetchone()
+        if recipients:
+            path=recipients['src']+' → '+path
+            e['funding']=dict(recipients)
     def outcome(status,grade,reason):
         return status,grade,reason,path,0 if direct else 1
     if e.get('existing'):
         return outcome('existing','IGNORED','기존 토큰 계정 · 중복 생성 요청')
-    if (e['feePayer']!=owner or any(a!=owner for a in e.get('sources',[]))
-        or e['source'] not in (owner,NA,None)):
+    if ((payer!=owner and not payer_seed) or any(a not in (owner,payer) for a in e.get('sources',[]))
+        or e.get('source') not in (payer,NA,None)):
         return outcome('third_party','IGNORED','제3자 강제 생성 스팸/더스팅 ATA · 비용 부담자 불일치')
-    if not e.get('fee_signer') or e['source']!=owner or not e['created']:
+    if e.get('fee_signer') is not True or e.get('source')!=payer or e.get('created') is not True:
         return outcome('unknown','IGNORED','서명·렌트 부담자 또는 신규 상태 미확인')
-    if not e['verified'] or e.get('identity_diff'):
+    if e.get('verified') is not True or e.get('identity_diff'):
         return outcome('unknown','IGNORED','민트·공급량·기호 검증 미완료')
     why=signals.exclude(eng.m,'solana',e['mint'],e['asset'],e.get('name',''))
     if why:
         return outcome('excluded','IGNORED',why)
-    if direct:
-        grade='CRITICAL' if e.get('alpha')=='등록' and signals.has_market(e) else 'HIGH'
+    if direct or sponsored:
+        grade='CRITICAL' if direct and e.get('alpha')=='등록' and signals.has_market(e) else 'HIGH'
+        if sponsored:
+            reason='등록 운영 시드 대납 서명 및 렌트 부담 · 신규 미상장 민트 계정'
+            return outcome('sponsored',grade,reason if direct else reason+'(소유자 미등록)')
         return outcome('direct',grade,'운영 지갑 직접 서명 및 렌트 부담 · 신규 미상장 민트 계정')
     if not recipients or recipients['activity']>5 or e.get('activity',0)>5:
         return outcome('unlinked','IGNORED','운영 지갑의 소액 SOL 선행 지급·저활동 미확인')

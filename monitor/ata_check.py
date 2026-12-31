@@ -21,7 +21,8 @@ def check(conn,limit=20):
     if not seeds:
         raise ValueError('시드 없음')
     cfg={'commitment':'finalized'}
-    stats=Counter()
+    # Retain zero counts so the dashboard can distinguish older, unaudited snapshots.
+    stats=Counter(direct=0,sponsored=0)
     rows=[]
     issues=[]
     docs={}
@@ -123,6 +124,7 @@ def check(conn,limit=20):
     with conn:
         db.put(conn,'ata_check',summary)
         db.progress(conn,'solana','Solana ATA',len(docs),len(pending),len(issues),
-                    f"시드 {len(seeds)} · 제3자 신규 {stats['third_party_new']} · 본인 서명 미상장 {stats['direct']}")
+                    f"시드 {len(seeds)} · 제3자 신규 {stats['third_party_new']} · 본인 서명 미상장 {stats['direct']}"
+                    f" · 대납 서명 미상장 {stats['sponsored']}")
     print(kst(),'성공 거래',len(docs),'미확인',len(issues),'ATA',pack(stats),'HTTP',http.requests,http.status_counts,flush=True)
     return 2 if issues else 0
